@@ -1,0 +1,12 @@
+node_modules
+dist/
+.DS_Store
+*.log
+shots/
+*.tsbuildinfo
+.osm-cache/
+.asset-cache/
+.env
+.env.*
+refs/
+test-results/

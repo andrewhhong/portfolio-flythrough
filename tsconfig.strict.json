@@ -1,0 +1,15 @@
+{
+  // Strict base for everything new in #87 (packages/*, src/shell, functions/api, e2e, configs).
+  // The tour (tsconfig.json) keeps its original options; this tightens on top of them.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "verbatimModuleSyntax": true,
+    "types": ["vite/client", "node"]
+  },
+  "include": [],
+  "exclude": []
+}

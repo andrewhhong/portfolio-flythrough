@@ -1,0 +1,141 @@
+/* Trip photo lightbox (#91): an editorial dark gallery in the HUD's type (serif title, mono counter).
+   --open (0..1) is driven by the open/close spring on the root. */
+.tlb {
+  --open: 0;
+  --edge: 24px;
+  position: fixed; inset: 0; z-index: 70;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  color: var(--ink); touch-action: none; overscroll-behavior: contain;
+  user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+}
+.tlb.closing { pointer-events: none; }
+
+/* backdrop: the scene stays faintly visible through a warm blur, edges vignetted */
+.tlb-backdrop {
+  position: absolute; inset: 0; opacity: clamp(0, var(--open), 1);
+  background:
+    radial-gradient(120% 90% at 50% 45%, rgba(20, 16, 13, 0) 0%, rgba(8, 6, 5, 0.55) 100%),
+    rgba(14, 11, 9, 0.68);
+  -webkit-backdrop-filter: blur(22px) saturate(1.15) brightness(0.8);
+  backdrop-filter: blur(22px) saturate(1.15) brightness(0.8);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .tlb-backdrop { background: rgba(12, 10, 8, 0.95); }
+}
+
+/* header: title + counter left, close right */
+.tlb-head, .tlb-foot { position: relative; z-index: 2; opacity: clamp(0, calc(var(--open) * 1.6 - 0.4), 1); }
+.tlb-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 18px var(--edge) 10px calc(var(--edge) + 4px);
+}
+.tlb-title { display: flex; align-items: baseline; gap: 14px; min-width: 0; }
+.tlb-title h2 {
+  margin: 0; font-family: var(--serif); font-weight: 500; font-size: clamp(1.15rem, 1.9vw, 1.5rem);
+  letter-spacing: -0.012em; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tlb-count {
+  flex: none; font-family: var(--mono); font-size: 11px; letter-spacing: 0.16em; color: var(--muted);
+  font-variant-numeric: tabular-nums; opacity: 0.8;
+}
+.tlb-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.tlb button {
+  font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.tlb button:focus { outline: none; }
+.tlb button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.tlb svg path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+.tlb-close, .tlb-arrow {
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0; flex: none;
+  border-radius: 50%; border: 1px solid rgba(246, 238, 223, 0.14);
+  background: rgba(30, 25, 21, 0.55); color: var(--ink);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  transition: background-color 0.2s ease, border-color 0.2s ease, opacity 0.2s ease, transform 0.2s ease;
+}
+.tlb-close:hover, .tlb-arrow:hover { background: rgba(60, 50, 42, 0.7); border-color: rgba(246, 238, 223, 0.26); }
+.tlb-close:active, .tlb-arrow:active { transform: scale(0.94); }
+
+/* stage: full width (slides enter from the screen edge); the track is moved by the spring */
+.tlb-stage {
+  position: relative; z-index: 1; min-height: 0;
+  opacity: clamp(0, calc(var(--open) * 1.25 - 0.1), 1);
+  transform: translate3d(0, calc((1 - var(--open)) * 18px), 0) scale(calc(0.95 + 0.05 * var(--open)));
+}
+.tlb-track { position: absolute; inset: 0; will-change: transform; }
+.tlb-slide { position: absolute; top: 0; bottom: 0; display: grid; place-items: center; }
+.tlb-photo {
+  position: relative; overflow: hidden; border-radius: 3px; background: #1d1814;
+  box-shadow: 0 40px 90px -30px rgba(0, 0, 0, 0.85), 0 12px 30px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(246, 238, 223, 0.07);
+  will-change: transform;
+}
+.tlb-photo img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block;
+  -webkit-user-drag: none; pointer-events: none;
+}
+/* the 200 px thumb, blurred up in the final box (scaled a touch so the blur has no soft edge) */
+.tlb-thumb { filter: blur(14px) saturate(1.1); transform: scale(1.08); }
+.tlb-full { opacity: 0; transition: opacity 0.32s ease; }
+.tlb-full.on { opacity: 1; }
+.tlb.dragging .tlb-stage { cursor: grabbing; }
+
+.tlb-arrow { position: absolute; top: 50%; margin-top: -22px; z-index: 2; opacity: 0.85; }
+.tlb-arrow.prev { left: 20px; }
+.tlb-arrow.next { right: 20px; }
+.tlb-arrow[aria-disabled="true"] { opacity: 0.22; cursor: default; }
+.tlb-arrow[aria-disabled="true"]:hover { background: rgba(30, 25, 21, 0.55); border-color: rgba(246, 238, 223, 0.14); }
+
+/* filmstrip: aspect-true contact-sheet thumbs, the current one lit with an accent tick */
+.tlb-foot { display: flex; justify-content: center; padding: 14px var(--edge) 20px; min-width: 0; }
+.tlb-strip {
+  display: flex; gap: 6px; align-items: flex-end; max-width: 100%; overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none; padding: 4px 4px 10px; touch-action: pan-x;
+}
+.tlb-strip::-webkit-scrollbar { display: none; }
+.tlb-strip button {
+  position: relative; flex: none; display: grid; place-items: center; min-width: 44px; height: 48px; padding: 0;
+  border: 0; background: none; opacity: 0.42; transition: opacity 0.25s ease, transform 0.25s ease;
+}
+.tlb-strip button:hover { opacity: 0.75; }
+.tlb-strip button[aria-current="true"] { opacity: 1; }
+.tlb-strip img { display: block; height: 48px; width: auto; border-radius: 2px; pointer-events: none; box-shadow: 0 0 0 1px rgba(246, 238, 223, 0.08); }
+.tlb-strip button::after {
+  content: ""; position: absolute; left: 50%; bottom: -8px; width: 14px; height: 2px; margin-left: -7px; border-radius: 1px;
+  background: var(--accent); opacity: 0; transform: scaleX(0.3); transition: opacity 0.25s ease, transform 0.3s ease;
+}
+.tlb-strip button[aria-current="true"]::after { opacity: 1; transform: none; }
+
+/* dots (narrow / short screens): 44 px targets, the current one an accent pill */
+.tlb-dots { display: flex; justify-content: center; flex-wrap: wrap; max-width: 100%; }
+.tlb-dots button { display: grid; place-items: center; width: 36px; height: 44px; padding: 0; border: 0; background: none; }
+.tlb-dots span {
+  display: block; width: 6px; height: 6px; border-radius: 3px; background: rgba(246, 238, 223, 0.35);
+  transition: width 0.3s ease, background-color 0.3s ease;
+}
+.tlb-dots button[aria-current="true"] span { width: 18px; background: var(--accent); }
+
+/* phones: full-bleed photos, compact header */
+@media (max-width: 639px) {
+  .tlb { --edge: 12px; }
+  .tlb-head { padding-top: 8px; padding-bottom: 8px; }
+  .tlb-photo { border-radius: 0; box-shadow: 0 30px 60px -30px rgba(0, 0, 0, 0.8); }
+  .tlb-foot { padding-top: 8px; padding-bottom: 10px; }
+}
+/* touch: swipe instead of side arrows */
+@media (pointer: coarse) { .tlb-arrow { display: none; } }
+/* short screens (landscape phones): header and dots float over a full-height stage */
+@media (max-height: 519px) {
+  .tlb { grid-template-rows: minmax(0, 1fr); }
+  .tlb-stage { grid-row: 1; }
+  .tlb-head, .tlb-foot { position: absolute; left: env(safe-area-inset-left, 0px); right: env(safe-area-inset-right, 0px); }
+  .tlb-head { top: 0; padding-top: max(8px, env(safe-area-inset-top, 0px)); background: linear-gradient(rgba(10, 8, 6, 0.6), rgba(10, 8, 6, 0)); }
+  .tlb-foot { bottom: 0; padding: 0 var(--edge) max(2px, env(safe-area-inset-bottom, 0px)); background: linear-gradient(rgba(10, 8, 6, 0), rgba(10, 8, 6, 0.55)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tlb-stage { transform: none; }
+  .tlb-full, .tlb-strip button, .tlb-strip button::after, .tlb-dots span, .tlb-close, .tlb-arrow { transition: none; }
+}

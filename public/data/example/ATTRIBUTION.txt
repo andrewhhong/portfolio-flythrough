@@ -1,0 +1,1 @@
+harbor-area.json: © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright). Derived from OpenStreetMap by scripts/osm/build-area.mjs (bbox 38.701622,-9.143883,38.713378,-9.128917, 2026-12-02).

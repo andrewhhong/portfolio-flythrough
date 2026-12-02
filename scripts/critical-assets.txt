@@ -1,0 +1,9 @@
+# The opening scene's assets (dist-relative regexes), for dist/critical-manifest.json (vite.config.ts).
+# Re-measure with scripts/qa/loadtrace.mjs once your opening locale ships real data.
+^index\.html$
+^assets/index-[^/]+\.(js|css)$
+^assets/FlightApp-[^/]+\.js$
+^assets/geometry\.worker-[^/]+\.js$
+^basis/basis_transcoder\.(js|wasm)$
+^assets/tex/ktx2/[^/]+\.ktx2$
+^assets/hdri/potsdamer_platz_512\.hdr\.z$

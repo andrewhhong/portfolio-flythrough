@@ -1,0 +1,136 @@
+/*
+ * @portfolio/ui design tokens (ADR-7). Dark-first, warm palette taken from the tour (src/styles.css):
+ * bg #14110f, ink #f6eedf, accent #e6ad72, serif display + mono labels. A light scheme applies under
+ * `prefers-color-scheme: light`; `data-theme="light|dark"` on <html> forces either (catalog, tests).
+ * Custom properties only (no element styles, no color-scheme), so the tour can load it safely.
+ * Mirrored in tokens.ts — keep the two in sync (tokens.test.ts checks every name).
+ */
+:root {
+  /* color */
+  --color-bg: #14110f;
+  --color-bg-raised: #1d1916;
+  --color-surface: #221d19;
+  --color-surface-hover: #2a2420;
+  --color-ink: #f6eedf;
+  --color-ink-muted: #c9bfaf;
+  --color-ink-subtle: #a2988a;
+  --color-line: #3a332d;
+  --color-line-strong: #574d44;
+  --color-accent: #e6ad72;
+  --color-accent-ink: #e6ad72;
+  --color-accent-contrast: #1a1410;
+  --color-focus: #f2c48f;
+  --color-scrim: rgba(16, 13, 11, 0.72);
+  /* the tour HUD's translucent dark, over the 3D scene / video in both schemes (nav/: TopBar hud, SkipToSite) */
+  --color-hud-bg: rgba(16, 13, 11, 0.58);
+  --color-hud-ink: #f6eedf;
+  --color-hud-muted: rgba(246, 238, 223, 0.72);
+
+  /* type */
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.875rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.125rem;
+  --font-size-xl: clamp(1.375rem, 1.1rem + 1vw, 1.75rem);
+  --font-size-2xl: clamp(1.75rem, 1.3rem + 1.8vw, 2.5rem);
+  --font-size-display: clamp(2.5rem, 1.6rem + 4vw, 4.25rem);
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.05;
+  --line-height-snug: 1.25;
+  --line-height-body: 1.6;
+  --letter-spacing-display: -0.03em;
+  --letter-spacing-label: 0.14em;
+
+  /* space (4 px grid) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4rem;
+  --space-9: 6rem;
+  --space-gutter: clamp(1rem, 0.6rem + 2vw, 2rem);
+
+  /* size */
+  --size-container: 72rem;
+  --size-prose: 40rem;
+  --size-topbar: 44px;
+  --size-tap: 44px;
+
+  /* radius */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* motion */
+  --motion-duration-fast: 120ms;
+  --motion-duration-base: 200ms;
+  --motion-duration-slow: 400ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* elevation */
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.25);
+
+  /* z (stacking order) */
+  --z-base: 0;
+  --z-raised: 10;
+  --z-bar: 40;
+  --z-overlay: 50;
+  --z-nav: 55;
+  --z-skip: 56;
+  --z-toast: 60;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --color-bg: #f4f1ea;
+    --color-bg-raised: #ebe6dc;
+    --color-surface: #fbf9f4;
+    --color-surface-hover: #ffffff;
+    --color-ink: #1f1d1a;
+    --color-ink-muted: #4f4a42;
+    --color-ink-subtle: #6d675d;
+    --color-line: #d6d0c4;
+    --color-line-strong: #b5ad9e;
+    --color-accent: #e6ad72;
+    --color-accent-ink: #8a4e17;
+    --color-accent-contrast: #1a1410;
+    --color-focus: #8a4e17;
+    --color-scrim: rgba(244, 241, 234, 0.8);
+    --shadow-raised: 0 1px 2px rgba(31, 29, 26, 0.08), 0 8px 24px rgba(31, 29, 26, 0.08);
+  }
+}
+
+:root[data-theme="light"] {
+  --color-bg: #f4f1ea;
+  --color-bg-raised: #ebe6dc;
+  --color-surface: #fbf9f4;
+  --color-surface-hover: #ffffff;
+  --color-ink: #1f1d1a;
+  --color-ink-muted: #4f4a42;
+  --color-ink-subtle: #6d675d;
+  --color-line: #d6d0c4;
+  --color-line-strong: #b5ad9e;
+  --color-accent: #e6ad72;
+  --color-accent-ink: #8a4e17;
+  --color-accent-contrast: #1a1410;
+  --color-focus: #8a4e17;
+  --color-scrim: rgba(244, 241, 234, 0.8);
+  --shadow-raised: 0 1px 2px rgba(31, 29, 26, 0.08), 0 8px 24px rgba(31, 29, 26, 0.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-duration-fast: 0ms;
+    --motion-duration-base: 0ms;
+    --motion-duration-slow: 0ms;
+  }
+}

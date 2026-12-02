@@ -1,0 +1,40 @@
+/* Vacation trips on the desk globe + their photo lightbox (round nov26e #88). HUD type: mono kicker, serif. */
+html.trip-hover .stage, html.trip-hover canvas { cursor: pointer; }
+
+.trip-controls { position: fixed; inset: 0; pointer-events: none; z-index: 12; }
+.trip-btn {
+  position: absolute; left: 0; top: 0; width: 44px; height: 44px; margin: -22px 0 0 -22px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--ink); cursor: pointer;
+  pointer-events: none; /* fine pointers: the globe itself is the target (TripLayer picks, click vs drag) */
+  visibility: hidden; will-change: transform;
+}
+.trip-btn.vis { visibility: visible; }
+@media (pointer: coarse) { .trip-btn.vis { pointer-events: auto; } } /* touch: a real 44 px target */
+.trip-btn:focus { outline: none; }
+.trip-btn:focus-visible { box-shadow: 0 0 0 2px rgba(20, 17, 15, 0.8), 0 0 0 4px var(--accent); }
+.trip-btn .trip-tag {
+  position: absolute; left: 50%; top: calc(100% + 4px); transform: translateX(-50%); white-space: nowrap;
+  padding: 3px 8px; border-radius: 999px; background: rgba(16, 13, 11, 0.72); backdrop-filter: blur(6px);
+  font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink);
+  opacity: 0; transition: opacity 0.2s ease;
+}
+.trip-btn:focus-visible .trip-tag, .trip-btn.hover .trip-tag { opacity: 1; }
+
+/* fallback video: a small row of trip buttons during the globe segment */
+/* one line, scrolls sideways on a phone (doesn't cover the picture) */
+.trips-row { position: fixed; left: 16px; right: 16px; bottom: 96px; z-index: 12; display: flex; gap: 6px; align-items: center;
+  flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; justify-content: safe center; padding: 2px;
+  opacity: 0; visibility: hidden; transition: opacity 0.3s ease; }
+.trips-row::-webkit-scrollbar { display: none; }
+.trips-row.on { opacity: 1; visibility: visible; }
+.trips-row .kicker { flex: none; margin: 0 4px 0 0; color: var(--accent); }
+.trips-row button { flex: none; }
+.trips-row button { min-height: 44px; min-width: 44px; padding: 0 12px; border: 1px solid rgba(246, 238, 223, 0.18); border-radius: 999px;
+  background: rgba(16, 13, 11, 0.62); backdrop-filter: blur(6px); color: var(--ink); cursor: pointer;
+  font-family: var(--mono); font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; }
+.trips-row button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* the photo lightbox itself: ui/tripLightbox.css (its own lazy chunk, #91) */
+@media (prefers-reduced-motion: reduce) {
+  .trip-btn .trip-tag, .trips-row { transition: none; }
+}

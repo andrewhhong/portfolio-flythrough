@@ -1,0 +1,2 @@
+ne-50m-land.bin: Natural Earth 1:50m land (public domain), packed by scripts/globe/fetch-land.mjs.
+Add a line here for every data file you ship (OpenStreetMap derivatives: "© OpenStreetMap contributors, ODbL 1.0").

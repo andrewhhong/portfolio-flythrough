@@ -1,0 +1,403 @@
+/**
+ * CC0 PBR textures (public/assets/tex, see scripts/assets/fetch-cc0.mjs).
+ *
+ * Textures are SLOTS ({ value }): a 1×1 placeholder until loaded, so materials
+ * can be created at import time. Real loads are queued until initTextures(gl)
+ * runs inside the Canvas (the fallback / reduced-motion paths never download
+ * them). With a renderer, KTX2 (Basis, GPU-compressed, mipmapped —
+ * scripts/assets/encode-ktx2.sh) is used where supported; JPEG otherwise.
+ */
+import {
+  DataTexture,
+  LinearSRGBColorSpace,
+  MeshStandardMaterial,
+  RepeatWrapping,
+  SRGBColorSpace,
+  TextureLoader,
+  type Texture,
+  type WebGLRenderer,
+} from "three";
+import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
+import { registerLoad } from "../journey";
+
+export type MapKind = "color" | "normal" | "roughness";
+export type Slot = { value: Texture; ready: Promise<Texture> };
+
+const slots = new Map<string, Slot & { resolve: (t: Texture) => void; id: string; map: MapKind }>();
+const listeners = new Map<string, ((t: Texture) => void)[]>();
+let started = false;
+let ktx2: KTX2Loader | null = null;
+
+function placeholder(map: MapKind) {
+  const px = map === "normal" ? [128, 128, 255, 255] : map === "roughness" ? [230, 230, 230, 255] : [200, 196, 188, 255];
+  const t = new DataTexture(new Uint8Array(px), 1, 1);
+  t.colorSpace = map === "color" ? SRGBColorSpace : LinearSRGBColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+
+function configure(t: Texture, map: MapKind) {
+  t.wrapS = t.wrapT = RepeatWrapping;
+  t.anisotropy = 8;
+  // KTX2 carries its own colour space from the file; set it for JPEG
+  if (!(t as Texture & { isCompressedTexture?: boolean }).isCompressedTexture) t.colorSpace = map === "color" ? SRGBColorSpace : LinearSRGBColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+
+const jpeg = new TextureLoader();
+function load(id: string, map: MapKind): Promise<Texture> {
+  const key = `${id}_${map}`;
+  const base = `${import.meta.env.BASE_URL}assets/tex/`;
+  const viaJpeg = () => jpeg.loadAsync(`${base}${key}.jpg`);
+  const p = ktx2 ? ktx2.loadAsync(`${base}ktx2/${key}.ktx2`).catch(viaJpeg) : viaJpeg();
+  return p.then((t) => configure(t, map));
+}
+
+function start(slot: Slot & { resolve: (t: Texture) => void; id: string; map: MapKind }) {
+  registerLoad(
+    load(slot.id, slot.map).then((t) => {
+      slot.value = t;
+      slot.resolve(t);
+      (listeners.get(`${slot.id}_${slot.map}`) ?? []).forEach((f) => f(t));
+    }),
+  );
+}
+
+/** A texture slot, e.g. pbr("Facade020A", "color"). Safe to call at import time. */
+export function pbr(id: string, map: MapKind): Slot {
+  const key = `${id}_${map}`;
+  let s = slots.get(key);
+  if (s) return s;
+  let resolve!: (t: Texture) => void;
+  const ready = new Promise<Texture>((r) => (resolve = r));
+  s = { value: placeholder(map), ready, resolve, id, map };
+  slots.set(key, s);
+  if (started) start(s);
+  return s;
+}
+
+/** Call once with the renderer (inside the Canvas): enables KTX2 and starts every queued load. */
+export function initTextures(gl: WebGLRenderer) {
+  if (started) return;
+  started = true;
+  try {
+    ktx2 = new KTX2Loader().setTranscoderPath(`${import.meta.env.BASE_URL}basis/`).detectSupport(gl);
+  } catch {
+    ktx2 = null;
+  }
+  slots.forEach(start);
+}
+
+function onReady(id: string, map: MapKind, f: (t: Texture) => void) {
+  const key = `${id}_${map}`;
+  const arr = listeners.get(key) ?? [];
+  arr.push(f);
+  listeners.set(key, arr);
+  const s = slots.get(key);
+  if (s && !(s.value instanceof DataTexture)) f(s.value);
+}
+
+/**
+ * Flat-ground PBR material sampled in WORLD xz (no UVs needed): colour +
+ * normal (+ optional roughness), tinted. `scale` = texture repeats per unit
+ * (1 unit = 10 m). Polygon offset tiers keep layered ground from z-fighting.
+ */
+export function groundMaterial(o: { id: string; scale: number; tint?: string; rough?: boolean; roughness?: number; offset?: number; farFade?: boolean }) {
+  const m = new MeshStandardMaterial({
+    color: o.tint ?? "#ffffff",
+    roughness: o.roughness ?? 0.9,
+    map: pbr(o.id, "color").value,
+    normalMap: pbr(o.id, "normal").value,
+    roughnessMap: o.rough ? pbr(o.id, "roughness").value : null,
+    polygonOffset: !!o.offset,
+    polygonOffsetFactor: -(o.offset ?? 0),
+    polygonOffsetUnits: -(o.offset ?? 0),
+  });
+  onReady(o.id, "color", (t) => ((m.map = t), (m.needsUpdate = true)));
+  onReady(o.id, "normal", (t) => ((m.normalMap = t), (m.needsUpdate = true)));
+  if (o.rough) onReady(o.id, "roughness", (t) => ((m.roughnessMap = t), (m.needsUpdate = true)));
+  // Ribbons / shapes have arbitrary UVs: drive every map from world xz instead.
+  m.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vGxz;")
+      .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvGxz = (modelMatrix * vec4(transformed, 1.0)).xz;");
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", `#include <common>\nvarying vec2 vGxz;`)
+      .replaceAll("vMapUv", `(vGxz * ${o.scale.toFixed(4)})`)
+      .replaceAll("vNormalMapUv", `(vGxz * ${o.scale.toFixed(4)})`)
+      .replaceAll("vRoughnessMapUv", `(vGxz * ${o.scale.toFixed(4)})`);
+    if (o.farFade) {
+      // far away a tiling texture beats against the pixel grid into big light / dark blotches that crawl
+      // as the camera moves (bugs.md #62): once a pixel spans more than ~1/8 of a repeat, blend to the
+      // texture's own average colour (its smallest mip) and flatten the normal map
+      s.fragmentShader = s.fragmentShader
+        .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>\n  float farK = smoothstep(0.12, 0.45, length(fwidth(vGxz * ${o.scale.toFixed(4)})));`)
+        .replace(
+          "#include <map_fragment>",
+          `#ifdef USE_MAP
+  vec4 sampledDiffuseColor = mix(texture2D(map, vGxz * ${o.scale.toFixed(4)}), textureLod(map, vec2(0.5), 12.0), farK);
+  diffuseColor *= sampledDiffuseColor;
+#endif`,
+        )
+        .replace("mapN.xy *= normalScale;", "mapN.xy *= normalScale * (1.0 - farK);");
+    }
+  };
+  m.customProgramCacheKey = () => `ground-${o.id}-${o.scale}${o.farFade ? "-far" : ""}`;
+  return m;
+}
+
+/**
+ * NYC sidewalk concrete: grey flags (~1.5 m squares) with anti-aliased joint lines and
+ * a slight per-slab tone variation, in world xz (no UVs). Joints settle to their average
+ * tone below ~2 px per slab (no shimmer). Textured micro-detail from the paving maps.
+ */
+// `flat` (optional, 0..1; default 0 = unchanged for every existing caller): blends the paving map toward its
+// own mean colour and softens its normal map, so the round cobbles under the slab grid stop showing and the
+// surface reads as smooth concrete flags / granite slabs (NYC sidewalks + the opening square plazas, round nov26e #86).
+export function concreteMaterial(o: { tint?: string; slab?: number; offset?: number; neutral?: boolean; flat?: number } = {}) {
+  const slab = (o.slab ?? 0.15).toFixed(4);
+  const m = groundMaterial({ id: "PavingStones138", scale: 2.4, tint: o.tint ?? "#c4c1ba", offset: o.offset });
+  const flat = Math.min(1, Math.max(0, o.flat ?? 0));
+  if (flat) m.normalScale.setScalar(1 - 0.75 * flat);
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (s, r) => {
+    prev.call(m, s, r);
+    s.fragmentShader = s.fragmentShader.replace(
+      "#include <color_fragment>",
+      `#include <color_fragment>
+      {
+        ${flat ? `#ifdef USE_MAP
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * textureLod(map, vec2(0.5), 12.0).rgb, ${flat.toFixed(3)});
+        #endif` : ""}
+        ${o.neutral ? "diffuseColor.rgb = vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114))) * vec3(0.98, 0.99, 1.02); // grey granite, not tan cobble" : ""}
+        vec2 q = vGxz / ${slab};
+        vec2 w = max(fwidth(q), vec2(1e-4));
+        vec2 f = fract(q);
+        vec2 jt = smoothstep(vec2(0.0), w * 1.5, f) * smoothstep(vec2(1.0), vec2(1.0) - w * 1.5, f);
+        float joint = 1.0 - jt.x * jt.y;
+        joint = mix(joint, 0.12, smoothstep(0.25, 0.5, max(w.x, w.y)));
+        vec2 id = floor(q);
+        float tone = 0.94 + 0.1 * fract(sin(dot(id, vec2(12.9898, 78.233))) * 43758.5453);
+        diffuseColor.rgb = diffuseColor.rgb * mix(tone, 1.0, smoothstep(0.25, 0.5, max(w.x, w.y))) * (1.0 - 0.32 * joint);
+      }`,
+    );
+  };
+  m.customProgramCacheKey = () => `concrete-${slab}-${o.offset ?? 0}-${o.neutral ? 1 : 0}${flat ? `-f${flat}` : ""}`;
+  return m;
+}
+
+/**
+ * Lived-in asphalt (the client, Nov 25: "wet-look asphalt sheen ... manholes ... ground detail"), shared
+ * by every scene's street layer. World-space, on a groundMaterial (uses its vGxz):
+ *  - repair patches + seal lines: blotches of fresher / older asphalt,
+ *  - darker oil-stained wheel paths (from a world-space band noise, no lane data needed),
+ *  - rain-wet puddles: darker and near-mirror (roughness 0.12), so the HDRI sky sheens in them,
+ *  - manhole / utility covers: ~1 per 30 m of road, an iron disc with a rim.
+ * Every term fades to its mean once sub-pixel (no shimmer from altitude).
+ */
+/** 0 dry → 1 evening-wet (set per frame from the palette: Grade.applyGrade). */
+export const roadUniforms = { uWet: { value: 0 } };
+
+export function roadDetail(m: MeshStandardMaterial) {
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (s, r) => {
+    prev.call(m, s, r);
+    s.uniforms.uWet = roadUniforms.uWet;
+    s.fragmentShader = s.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        float rdH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float rdN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(rdH(i), rdH(i + vec2(1, 0)), f.x), mix(rdH(i + vec2(0, 1)), rdH(i + vec2(1, 1)), f.x), f.y); }
+        float rdWet = 0.0; uniform float uWet;`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        {
+          float px = length(fwidth(vGxz));
+          float near = 1.0 - smoothstep(0.08, 0.5, px);
+          float patchN = rdN(vGxz * 0.55) * 0.6 + rdN(vGxz * 1.7) * 0.4;
+          float fresh = smoothstep(0.62, 0.66, patchN);
+          float old = 1.0 - smoothstep(0.28, 0.33, patchN);
+          vec3 c = diffuseColor.rgb * (1.0 - 0.18 * fresh) * (1.0 + 0.1 * old);
+          // oil-stained wheel paths: thin bands in a hashed direction per 6-unit cell
+          float band = 0.5 + 0.5 * sin(dot(vGxz, vec2(0.83, 0.56)) * 9.0 + rdN(vGxz * 0.3) * 6.0);
+          c *= 1.0 - 0.07 * smoothstep(0.75, 1.0, band) * near;
+          // puddles
+          float wetN = rdN(vGxz * 0.9 + 17.0) * 0.7 + rdN(vGxz * 3.1) * 0.3;
+          // evening: more puddles + a general damp darkening (wet-ish asphalt)
+          rdWet = smoothstep(0.66 - 0.2 * uWet, 0.72 - 0.2 * uWet, wetN) * mix(near, 1.0, 0.6 * uWet);
+          c *= (1.0 - 0.32 * rdWet) * (1.0 - 0.18 * uWet);
+          // manhole covers: one candidate per 3×3-unit cell
+          vec2 cell = floor(vGxz / 3.0), fc = vGxz - cell * 3.0;
+          vec2 at = vec2(0.6) + vec2(rdH(cell), rdH(cell + 7.1)) * 1.8;
+          float d = length(fc - at);
+          float on = step(0.55, rdH(cell + 3.3));
+          float cover = on * (1.0 - smoothstep(0.028, 0.032, d));
+          float rim = on * smoothstep(0.024, 0.027, d) * (1.0 - smoothstep(0.03, 0.034, d));
+          c = mix(c, vec3(0.13, 0.12, 0.11) * (0.85 + 0.3 * step(0.5, fract((fc.x - at.x) * 90.0))), cover * near);
+          c = mix(c, vec3(0.32, 0.31, 0.29), rim * near);
+          diffuseColor.rgb = mix(diffuseColor.rgb, c, 0.35 + 0.65 * near);
+        }`,
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(mix(roughnessFactor, 0.45, uWet * 0.6), 0.08, rdWet); // damp sheen picks up the signage`,
+      );
+  };
+  const key = m.customProgramCacheKey();
+  m.customProgramCacheKey = () => `${key}-road`;
+  return m;
+}
+
+/** Scuffed road paint (crosswalks, lane marks): worn, patchy, a little grimy; world-space. */
+export function paintWear(m: MeshStandardMaterial, key: string) {
+  m.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vPw;")
+      .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvPw = (modelMatrix * vec4(transformed, 1.0)).xz;");
+    s.fragmentShader = s.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        varying vec2 vPw;
+        float pwH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float pwN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(pwH(i), pwH(i + vec2(1, 0)), f.x), mix(pwH(i + vec2(0, 1)), pwH(i + vec2(1, 1)), f.x), f.y); }`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        {
+          float near = 1.0 - smoothstep(0.06, 0.4, length(fwidth(vPw)));
+          float wear = pwN(vPw * 9.0) * 0.6 + pwN(vPw * 31.0) * 0.4;
+          diffuseColor.rgb *= mix(1.0, mix(0.55, 1.0, smoothstep(0.25, 0.55, wear)), near) * 0.94;
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => `paint-wear-${key}`;
+  return m;
+}
+
+/**
+ * NYC DOT pedestrian-plaza finish (dec2): the warm sand-tan epoxy gravel on Broadway's plazas (Flatiron /
+ * Worth Square, Herald + Greeley Squares, the Garment District, Broadway at 17th–21st), distinct from the
+ * grey sidewalk concrete. The tan is from the plazas in the USGS / NAIP orthos; a sidewalk is ~#c4c1ba.
+ */
+export const EPOXY_TAN = "#a3865f";
+/** The painted dots NYC DOT sets into the gravel: a paler cream, low contrast. */
+export const EPOXY_DOT = "#bba481";
+const lin = (hex: string) => {
+  const c = (i: number) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  return `vec3(${[1, 3, 5].map((i) => c(i).toFixed(4)).join(", ")})`;
+};
+
+/**
+ * Turns a groundMaterial into tan epoxy gravel WHERE its geometry's `aEpoxy` vertex attribute is 1 (0 keeps the
+ * material's own look, so one mesh / draw call carries both: streetsBuild.ts tags the Broadway plazas). Seamless
+ * resin-bound gravel instead of cobbles: the paving map flattened toward its mean (a quarter of its variation
+ * kept as wear), a soft ~6 m mottle, a fine aggregate speckle and a sparse lattice of painted dots. Every
+ * term with detail under a few pixels settles to its average (no shimmer); no new texture, no new geometry.
+ * The geometry must carry `aEpoxy` (StreetsLayer only applies this when it does).
+ */
+export function epoxyGravel(m: MeshStandardMaterial) {
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (s, r) => {
+    prev.call(m, s, r);
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float aEpoxy; varying float vEpoxy;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvEpoxy = aEpoxy;");
+    s.fragmentShader = s.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        varying float vEpoxy;
+        float egH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float egN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(egH(i), egH(i + vec2(1, 0)), f.x), mix(egH(i + vec2(0, 1)), egH(i + vec2(1, 1)), f.x), f.y); }`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        if (vEpoxy > 0.001) {
+          vec3 base = ${lin(EPOXY_TAN)};
+          // the paving map's relative brightness, mostly flattened: seamless resin, a little wear left
+          #ifdef USE_MAP
+          float mean = max(dot(diffuse * textureLod(map, vec2(0.5), 12.0).rgb, vec3(0.299, 0.587, 0.114)), 1e-3);
+          base *= mix(1.0, clamp(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)) / mean, 0.6, 1.4), 0.25);
+          #endif
+          // soft mottle (~6 m): uneven resin / gravel density, visible from the hold views
+          base *= 0.96 + 0.08 * egN(vGxz * 1.6);
+          // aggregate speckle (~4 cm grains) only while a grain spans a couple of pixels
+          float gpx = length(fwidth(vGxz * 25.0));
+          base *= 1.0 + (egH(floor(vGxz * 25.0)) - 0.5) * 0.16 * (1.0 - smoothstep(0.3, 0.7, gpx));
+          // painted dots: ~0.5 m discs on a staggered 1.8 m lattice, anti-aliased; under ~5 px a cell they
+          // melt to their mean coverage (≈ 6 %)
+          vec2 dq = vGxz / 0.18;
+          dq.x += 0.5 * mod(floor(dq.y), 2.0);
+          float dw = max(length(fwidth(dq)), 1e-4);
+          float dd = length(fract(dq) - 0.5);
+          float dotC = 1.0 - smoothstep(0.14 - dw, 0.14 + dw, dd);
+          dotC = mix(dotC, 0.06, smoothstep(0.12, 0.25, dw));
+          base = mix(base, ${lin(EPOXY_DOT)}, 0.55 * dotC);
+          diffuseColor.rgb = mix(diffuseColor.rgb, base, vEpoxy);
+        }`,
+      );
+  };
+  const key = m.customProgramCacheKey();
+  m.customProgramCacheKey = () => `${key}-epoxy`;
+  return m;
+}
+
+/**
+ * Suburban lawn mowing tone (dec2; the the hometown aerial shows it): each ~22 m "yard" cell is mown along x or z
+ * with its own phase (0.8 m passes, light / dark), fading out toward the cell edges so cells never seam, plus a
+ * smooth ~30 m tone drift. Deliberately faint (±3 % stripes, ±3 % tone) and low frequency; the stripes fade
+ * out once a pass is under ~3 px (the derivatives), so the far lawn is the old flat tone and nothing crawls in a
+ * pan (shimmer gate: the hometown's settled pan). Call on a groundMaterial (uses its vGxz).
+ */
+export function mowingStripes(m: MeshStandardMaterial, o: { yard?: number; pass?: number; stripe?: number; tone?: number } = {}) {
+  const yard = (o.yard ?? 2.2).toFixed(3), pass = (o.pass ?? 0.08).toFixed(4);
+  const stripe = (o.stripe ?? 0.03).toFixed(3), tone = (o.tone ?? 0.03).toFixed(3);
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (s, r) => {
+    prev.call(m, s, r);
+    s.fragmentShader = s.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        float mwH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float mwN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mwH(i), mwH(i + vec2(1, 0)), f.x), mix(mwH(i + vec2(0, 1)), mwH(i + vec2(1, 1)), f.x), f.y); }`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        {
+          vec2 yq = vGxz / ${yard};
+          vec2 cell = floor(yq), fy = fract(yq);
+          // the pass coordinate in BOTH directions; the derivative is taken before the per-yard choice (no seam spikes)
+          vec2 t = vGxz / (2.0 * ${pass});
+          vec2 ft = fwidth(t);
+          float alongX = step(0.5, mwH(cell));
+          float tt = mix(t.y, t.x, alongX) + mwH(cell + 3.7);
+          float fw = mix(ft.y, ft.x, alongX);
+          vec2 e = smoothstep(vec2(0.0), vec2(0.15), fy) * smoothstep(vec2(1.0), vec2(0.85), fy);
+          float band = clamp(sin(tt * 6.2832) * 1.6, -1.0, 1.0);
+          float k = ${stripe} * e.x * e.y * (1.0 - smoothstep(0.12, 0.33, fw)) * (0.6 + 0.4 * mwH(cell + 9.1));
+          float drift = (mwN(vGxz * 0.33) - 0.5) * 2.0 * ${tone} + (mwN(vGxz * 1.1 + 5.0) - 0.5) * ${tone};
+          diffuseColor.rgb *= (1.0 + band * k) * (1.0 + drift);
+        }`,
+      );
+  };
+  const key = m.customProgramCacheKey();
+  m.customProgramCacheKey = () => `${key}-mow-${yard}-${pass}-${stripe}-${tone}`;
+  return m;
+}
