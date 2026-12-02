@@ -42,10 +42,10 @@ const INFO: InfoItem[] = [
 const BEATS: BeatScript[] = [
   { id: "harbor-street", block: "harbor", locale: "harbor", travel: 0, hold: 1.0, caption: { tier: "landing", title: "Software Engineer, Example Co.", lines: ["2024 – Present"] } },
   { id: "harbor-aerial", block: "harbor", locale: "harbor", travel: 1.2, hold: 1.0 },
-  { id: "globe-harbor-quay", block: "globe", locale: "globe", travel: 1.3, hold: 1.1, globeMoment: true },
+  { id: "globe-harbor-quay", block: "globe", locale: "globe", travel: 1.3, hold: 1.1, globeMoment: true, globe: { spin: 0, turn: [0.05, 0.6] } },
   { id: "quay-street", block: "quay", locale: "quay", travel: 1.4, hold: 1.0, caption: { tier: "landing", kicker: "Before that", title: "Developer, Example Labs", lines: ["2021 – 2024"] } },
   { id: "quay-aerial", block: "quay", locale: "quay", travel: 1.2, hold: 1.0 },
-  { id: "globe-quay-oldtown", block: "globe", locale: "globe", travel: 1.3, hold: 1.1, globeMoment: true },
+  { id: "globe-quay-oldtown", block: "globe", locale: "globe", travel: 1.3, hold: 1.1, globeMoment: true, globe: { spin: 0, turn: [0.05, 0.6] } },
   { id: "oldtown-street", block: "oldtown", locale: "oldtown", travel: 1.4, hold: 1.1, caption: { tier: "landing", kicker: "Studies", title: "Example University", lines: ["2017 – 2021"] } },
   { id: "oldtown-sunset", block: "oldtown", locale: "oldtown", travel: 1.0, hold: 1.2 },
 ];

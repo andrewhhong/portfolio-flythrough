@@ -67,12 +67,13 @@ export function globeQuaternion(tl: Timeline, s: Sample, out = new Quaternion())
   if (beat.locale !== "globe") return out.copy(localeQuat[beat.locale]);
   const [prev, next] = neighbours(tl, s.beat);
   if (s.span === "travel") return out.copy(localeQuat[prev]);
-  const t = smootherstep((s.spanT - 0.12) / 0.76);
+  const [t0, t1] = beat.globe?.turn ?? [0.12, 0.88];
+  const t = smootherstep((s.spanT - t0) / Math.max(1e-3, t1 - t0));
   out.slerpQuaternions(localeQuat[prev], localeQuat[next], t);
   // Desk-globe spin: one full turn about the ball's own polar axis across the
   // hold, so every life moment passes the camera; identity at both ends.
-  // (quiet hops without life moments, e.g. the hop home to the hometown, just turn)
-  const turns = beat.globeMoment ? SPIN_TURNS : 0;
+  // (quiet hops without life moments, e.g. the hop home to the hometown, just turn; a pack can set Beat.globe.spin)
+  const turns = beat.globe?.spin ?? (beat.globeMoment ? SPIN_TURNS : 0);
   _spin.setFromAxisAngle(_yAxis, turns * Math.PI * 2 * smootherstep((s.spanT - 0.08) / 0.84));
   return out.multiply(_spin);
 }

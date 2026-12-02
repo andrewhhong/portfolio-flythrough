@@ -5,7 +5,7 @@
  *  - big unhashed files (/data, /basis, /assets/{tex,hdri,figurines}): cache-first in a cache named after the
  *    CURRENT build, which the worker reads from /version.json at every page load (one small no-store request,
  *    in parallel with the HTML) — when it changes, the old data caches are deleted before anything is served;
- *  - never touched: pages / navigations (the password gate stays in charge), /__login, /__logout,
+ *  - never touched: pages / navigations (always fresh from the network), /__login, /__logout,
  *    /version.json, /sw.js, Range requests (the fallback video), anything that isn't a plain 200 (no 401s).
  */
 const BUILD = "__BUILD__";

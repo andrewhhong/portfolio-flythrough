@@ -79,9 +79,11 @@ edge instead:
   40-unit cells (found by the one-shot build, below).
 - **Tint the skirt per place** (`surround`): a dense city ending against bright grass reads as a cut-out; a dusty
   or built-up tone close to the city's ground softens it.
+- **Dissolve the solids on the climb.** Buildings, trees, people and cars dither out between ~150 and ~300 units of
+  camera height (and build up on the dive in), so the city doesn't flash over the ball.
 - **Shrink the surround as the camera climbs.** Climbing out, the whole 6x surround came into view as a rectangle of
-  land and sea on the ball. `AreaScene` now shrinks the surround's circular fade with camera height (from ~150 to
-  ~420 units up), so the place leaves as a soft disc: a miniature sitting on its spot on the globe. The dissolving
+  land and sea on the ball. `AreaScene` now shrinks the surround's circular fade with camera height (from ~95 to
+  ~200 units up; measure your own climb with `window.__camera.position.y` at `?p=…&debug`), so the place leaves as a soft disc: a miniature sitting on its spot on the globe. The dissolving
   buildings still show for a moment over the ball; that's the dissolve, keep the climb-out fast and vertical.
 
 **Verify with the user.**
@@ -106,8 +108,9 @@ colour (`rc`, from `roof:colour`) and a pitched roof flag (`g`, from `roof:shape
 - **Pick masonry per city.** A northern brick town is `[0]`, a stone old town `[2]`, a mix `[0, 1, 2]`. Ask the user
   for one reference photo of a typical street. There is no stucco family: for pastel render towns use `[1, 2]`
   with a pale `walls` palette.
-- **Tagged roofs can still look hot** (orange wharf sheds): muting is 40 %; if a few dominate a shot, that's the
-  data, and the fix is a palette roof (drop `rc` for that building in a small post-process) rather than more muting.
+- **Keep roof palettes muted.** The toy grade lifts saturation, so a terracotta in `roofs` renders traffic-cone
+  orange (and the roof shader reuses it on tower tops). Sydney's look uses metal greys; tagged `roof:colour` values
+  are capped to saturation 0.38 and lightness 0.22–0.62 (`mutedRoof`).
 - **Default heights are guesses.** The build report prints how many heights were tagged / from levels / default.
   Over half default means: fix the landmarks by hand.
 
@@ -178,8 +181,10 @@ pins, work-trip arcs) play on the globe during that hold.
   reversals too.
 - **Climb-out from the right side.** Start the climb-out `via` points on the side where the previous beat's camera
   ends; copied vias that start on the other side swoop back low across the towers.
-- **The ball spins during a globe hold.** Its midpoint frame is often open ocean on a long hop; that's motion,
-  judge the hand-over frames. Trips far north or south hide behind the rim with a low camera: raise the hold
+- **Long hops: turn early, don't spin.** By default a globe-moment hold spins the ball once so every moment passes
+  the camera, and on a long hop its midpoint is open ocean. `globe: { spin: 0, turn: [0.05, 0.6] }` on the globe
+  beat swings the ball along the great circle (over land) and rests on the destination for the rest of the hold.
+  The demo's two hops use it. Trips far north or south hide behind the rim with a low camera: raise the hold
   camera (`g(0.15, 2.75, 1.2)` shows from Iceland to South Africa).
 
 **Verify.** `npm run shots` (all beats): each globe frame shows the right country under the camera; each dive lands
@@ -226,7 +231,10 @@ comfortable size for one place.
   dry land until this flag.)
 - **Overpass is shared and sometimes down.** Run one place at a time; four mirrors are tried; `OVERPASS_URL`
   points at any other instance.
-- **No terrain.** Areas are flat: a castle rock or a ridge town loses its relief. Pick framings that don't depend on
-  the hill, or hand-build the landform (BUILD_A_PLACE "Building it up by hand").
+- **Terrain for hill towns: `--terrain`.** Areas are flat by default (fine for waterfronts). `--terrain` samples
+  AWS Terrain Tiles (open elevation, no key) into a grid over the tile, tapered to 0 at the edge so it meets the
+  flat surround; `AreaScene` drapes the ground, parks and roads over it, stands buildings on the low point of their
+  footprint and lifts trees, people and cars. True scale reads flat at these camera angles: `--relief 2` (2x
+  vertical exaggeration, as relief models do) made Edinburgh's ridge read. Water stays level.
 - **Default heights flatten landmarks.** A landmark with no `height` / `building:levels` tag comes out as a low box
   (an opera house, a cathedral). The height report shows how many defaulted; hand-build the one the shot is about.

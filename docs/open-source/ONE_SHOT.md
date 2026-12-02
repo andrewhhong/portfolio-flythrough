@@ -56,7 +56,8 @@ these inputs; no personal data in `public/` (the photo script strips metadata); 
 > wait a few minutes or point it at another instance: `OVERPASS_URL=<interpreter url> node scripts/osm/...`.
 > **Read the warnings:** `big water relation <id> (<name>) crosses the area and is NOT drawn` means a harbour,
 > bay or lake is missing (the place would be dry land); re-run with `--water-relation <id>` (comma-separate
-> several) and add that to the command you record.
+> several) and add that to the command you record. **Hill towns** (a castle rock, a ridge): add `--terrain
+> --relief 2` (FEATURES §7); waterfronts read fine flat.
 >
 > **3. Photos.** `node scripts/photos/vacation.mjs <photos> --out public/data/<pack>`; set
 > `trips: "data/<pack>/vacations.json"` in the config. Check every photo kept its credit in the manifest. (The

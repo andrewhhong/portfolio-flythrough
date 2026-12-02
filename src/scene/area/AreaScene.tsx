@@ -31,8 +31,8 @@ import { groundMaterial, pbr } from "../pbr";
 import { Staged } from "../Precompile";
 import { FEATHER_ORDER, SURROUND_ORDER, altitudeFade, feather } from "../Surround";
 import { waterMaterial } from "../water";
-import type { AreaData } from "./areaPack";
-import { buildingGeometry, movers, polygonGeometry, ribbonGeometry, rng, scatter, type Tones } from "./areaGeometry";
+import { terrainAt, type AreaData } from "./areaPack";
+import { buildingGeometry, drape, movers, polygonGeometry, ribbonGeometry, rng, scatter, type Tones } from "./areaGeometry";
 
 export type AreaLook = Tones & {
   /** "city" (default): the engine's facade shader; "simple": one tiling facade texture per building (lighter). */
@@ -77,6 +77,43 @@ function climbDisc<T extends MeshStandardMaterial>(m: T, uDisc: { value: Vector2
   return m;
 }
 
+const _hsl = { h: 0, s: 0, l: 0 };
+/** An OSM roof:colour as a believable roof: saturation <= 0.38, lightness 0.22..0.62 (sRGB HSL). */
+export function mutedRoof(tag: string): Color {
+  const c = new Color().setStyle(tag, SRGBColorSpace);
+  c.getHSL(_hsl, SRGBColorSpace);
+  return c.setHSL(_hsl.h, Math.min(_hsl.s, 0.38), Math.min(0.62, Math.max(0.22, _hsl.l)), SRGBColorSpace);
+}
+
+/**
+ * Climb-out dissolve for solids (buildings, trees, people, cars): an ordered-dither discard as `uVis` drops 1 -> 0
+ * with camera height, so the place doesn't flash over the ball while the camera leaves for the globe (and builds up
+ * again on the dive in). Opaque materials stay opaque (no sorting); AreaScene drives uVis.
+ */
+function climbDither<T extends MeshStandardMaterial>(m: T, uVis: { value: number }): T {
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    prev.call(m, sh, r);
+    sh.uniforms.uClimbVis = uVis;
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uClimbVis;")
+      .replace(
+        "#include <dithering_fragment>",
+        `#include <dithering_fragment>
+        {
+          vec2 q = mod(floor(gl_FragCoord.xy), 4.0);
+          float i = q.x + q.y * 4.0;
+          float th = (i == 0.0 ? 0.0 : i == 1.0 ? 8.0 : i == 2.0 ? 2.0 : i == 3.0 ? 10.0 : i == 4.0 ? 12.0 : i == 5.0 ? 4.0 : i == 6.0 ? 14.0 : i == 7.0 ? 6.0 :
+            i == 8.0 ? 3.0 : i == 9.0 ? 11.0 : i == 10.0 ? 1.0 : i == 11.0 ? 9.0 : i == 12.0 ? 15.0 : i == 13.0 ? 7.0 : i == 14.0 ? 13.0 : 5.0) / 16.0;
+          if (uClimbVis < 0.999 && th >= uClimbVis) discard;
+        }`,
+      );
+  };
+  const key = m.customProgramCacheKey();
+  m.customProgramCacheKey = () => `${key}-climb`;
+  return m;
+}
+
 export const DEFAULT_LOOK: AreaLook = {
   skins: "city",
   masonrySets: [0, 1, 2],
@@ -101,15 +138,17 @@ export function areaBuildings(area: AreaData, look: AreaLook): { buildings: Buil
     let cx = 0, cz = 0;
     for (let k = 0; k < ring.length; k += 2) (cx += ring[k]), (cz += ring[k + 1]);
     const n = ring.length / 2;
-    // tagged roof colours are often pure "orange" / "red": muted 40 % toward grey so they read as real tile
+    // tagged roof colours are often pure "orange" / "red" (OSM colour names): capped to a real material's
+    // saturation and lightness (a terracotta, not a traffic cone); already-muted tags pass unchanged
     let c = roofs[Math.floor(r() * roofs.length)];
-    if (b.rc) {
-      const t = new Color().setStyle(b.rc, SRGBColorSpace), l = t.r * 0.3 + t.g * 0.59 + t.b * 0.11;
-      c = t.lerp(new Color(l, l, l), 0.4);
-    }
+    if (b.rc) c = mutedRoof(b.rc);
     const s = c.clone().convertLinearToSRGB();
     roofRgb.set([Math.round(s.r * 255), Math.round(s.g * 255), Math.round(s.b * 255), 255], i * 4);
-    return { cx: cx / n, cz: cz / n, h: b.h, minH: b.mh ?? 0, heightM: b.h * 10, ring, flags: (b.m ?? 0) << MAT_SHIFT, ...(b.g ? { gable: true } : {}) } as Building;
+    // on terrain a building stands on the lowest point of its footprint (a hair buried uphill, never floating)
+    let base = Infinity;
+    for (let k = 0; k < ring.length; k += 2) base = Math.min(base, terrainAt(area.terrain, ring[k], ring[k + 1]));
+    if (!Number.isFinite(base)) base = 0;
+    return { cx: cx / n, cz: cz / n, h: base + b.h, minH: base + (b.mh ?? 0), heightM: b.h * 10, ring, flags: (b.m ?? 0) << MAT_SHIFT, ...(b.g ? { gable: true } : {}) } as Building;
   });
   return { buildings, roofRgb };
 }
@@ -163,7 +202,7 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
       m.count = pts.length;
       const lookA = new Float32Array(Math.max(1, pts.length));
       pts.forEach((p, i) => {
-        o.position.set(p.x, 0.03, p.z);
+        o.position.set(p.x, 0.03 + terrainAt(area.terrain, p.x, p.z), p.z);
         o.rotation.set(0, p.yaw ?? 0, 0);
         o.scale.setScalar(p.s ?? 1);
         o.updateMatrix();
@@ -180,8 +219,8 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
     const moving = (geo: BufferGeometry, mat: Material, depth: Material, list: { a: [number, number]; b: [number, number]; speed: number; phase: number; look?: number; c?: string }[]) => {
       const n = Math.max(1, list.length), A = new Float32Array(n * 3), B = new Float32Array(n * 3), M = new Float32Array(n * 2), L = new Float32Array(n);
       list.forEach((v, i) => {
-        A.set([v.a[0], 0.035, v.a[1]], i * 3);
-        B.set([v.b[0], 0.035, v.b[1]], i * 3);
+        A.set([v.a[0], 0.035 + terrainAt(area.terrain, v.a[0], v.a[1]), v.a[1]], i * 3);
+        B.set([v.b[0], 0.035 + terrainAt(area.terrain, v.b[0], v.b[1]), v.b[1]], i * 3);
         M.set([v.speed, v.phase], i * 2);
         L[i] = v.look ?? 0;
       });
@@ -199,6 +238,7 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
     };
     const fadeOuter = `(1.0 - smoothstep(${R0.toFixed(1)}, ${R1.toFixed(1)}, length(vWxz)))`;
     const uDisc = { value: new Vector2(R1 * 2, R1 * 2.1) };
+    const uVis = { value: 1 };
     const mats = {
       // the land skirt past the tile, dissolving in a circle into the haze
       // every flat layer fades out with altitude (Surround altitudeFade, uAltFade from the rig): from a globe hop the
@@ -207,39 +247,48 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
       surroundWater: climbDisc(altitudeFade(waterMaterial({ color: look.water, fade: fadeOuter, offset: 3 })), uDisc, "vWxz"),
       // the tile's paving, feathered past the tile edge onto the skirt / surround water
       ground: climbDisc(altitudeFade(feather(groundMaterial({ id: "PavingStones138", scale: 1.2, tint: look.ground, offset: 1, farFade: true }), { rect: tile, width: look.edge })), uDisc, "vGxz"),
-      grass: altitudeFade(groundMaterial({ id: "Grass004", scale: 0.35, tint: look.grass, offset: 3, farFade: true })),
+      grass: climbDisc(altitudeFade(groundMaterial({ id: "Grass004", scale: 0.35, tint: look.grass, offset: 3, farFade: true })), uDisc, "vGxz"),
       water: climbDisc(altitudeFade(waterMaterial({ color: look.water, offset: 4 })), uDisc, "vWxz"),
-      road: altitudeFade(groundMaterial({ id: "Asphalt031", scale: 0.6, tint: "#8d8a86", offset: 2, farFade: true })),
-      foot: altitudeFade(groundMaterial({ id: "PavingStones138", scale: 1.6, tint: "#cfc8bb", offset: 5, farFade: true })),
+      road: climbDisc(altitudeFade(groundMaterial({ id: "Asphalt031", scale: 0.6, tint: "#8d8a86", offset: 2, farFade: true })), uDisc, "vGxz"),
+      foot: climbDisc(altitudeFade(groundMaterial({ id: "PavingStones138", scale: 1.6, tint: "#cfc8bb", offset: 5, farFade: true })), uDisc, "vGxz"),
       rail: altitudeFade(new MeshStandardMaterial({ color: "#5b534c", roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 })),
-      tree: createPropMaterial({ roughness: 0.85 }),
+      tree: climbDither(createPropMaterial({ roughness: 0.85 }), uVis),
       treeDepth: createPropDepthMaterial({}),
-      people: createPropMaterial({ look: true, tintMask: true, roughness: 0.7 }),
+      people: climbDither(createPropMaterial({ look: true, tintMask: true, roughness: 0.7 }), uVis),
       peopleDepth: createPropDepthMaterial({ look: true, tintMask: true }),
-      walkers: createPropMaterial({ moving: true, look: true, tintMask: true, roughness: 0.7 }),
+      walkers: climbDither(createPropMaterial({ moving: true, look: true, tintMask: true, roughness: 0.7 }), uVis),
       walkersDepth: createPropDepthMaterial({ moving: true, look: true, tintMask: true }),
-      cars: createPropMaterial({ moving: true, tintMask: true, roughness: 0.35, metalness: 0.35, glow: "#fff1c8" }),
+      cars: climbDither(createPropMaterial({ moving: true, tintMask: true, roughness: 0.35, metalness: 0.35, glow: "#fff1c8" }), uVis),
       carsDepth: createPropDepthMaterial({ moving: true, tintMask: true }),
-      city: createCityMaterial({ masonrySets: look.masonrySets, variety: true }),
+      city: climbDither(createCityMaterial({ masonrySets: look.masonrySets, variety: true }), uVis),
       cityDepth: createCityDepthMaterial(),
-      facade: new MeshStandardMaterial({ map: pbr(look.facade, "color").value, normalMap: pbr(look.facade, "normal").value, vertexColors: true, roughness: 0.85 }),
-      roof: new MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }),
+      facade: climbDither(new MeshStandardMaterial({ map: pbr(look.facade, "color").value, normalMap: pbr(look.facade, "normal").value, vertexColors: true, roughness: 0.85 }), uVis),
+      roof: climbDither(new MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), uVis),
     };
     if (simple) {
       pbr(look.facade, "color").ready.then((t) => ((mats.facade.map = t), (mats.facade.needsUpdate = true)));
       pbr(look.facade, "normal").ready.then((t) => ((mats.facade.normalMap = t), (mats.facade.needsUpdate = true)));
+    }
+    // terrain (build-area --terrain): the ground and every flat layer follow it; water stays level
+    const H = (x: number, z: number) => terrainAt(area.terrain, x, z);
+    const onTerrain = (g: BufferGeometry) => (area.terrain ? drape(g, H, 1.5) : g);
+    const ground = new PlaneGeometry(2 * (hx + look.edge), 2 * (hz + look.edge), 96, 96).rotateX(-Math.PI / 2);
+    if (area.terrain) {
+      const pos = ground.getAttribute("position");
+      for (let i = 0; i < pos.count; i++) pos.setY(i, H(pos.getX(i), pos.getZ(i)));
+      ground.computeVertexNormals();
     }
     const geo = {
       skirt: new PlaneGeometry(2 * ox, 2 * oz, 64, 64).rotateX(-Math.PI / 2).translate(0, -0.09, 0),
       // just ABOVE the paving (y 0): the paving feathers past the tile edge, and under the sea that band read as murky
       // green (beige at half alpha over blue); sea covering paving is right, the tile's own water sits above it again
       surroundWater: polygonGeometry((area.surroundWater ?? []).map((w) => w.r), 0.008),
-      ground: new PlaneGeometry(2 * (hx + look.edge), 2 * (hz + look.edge), 96, 96).rotateX(-Math.PI / 2),
-      parks: polygonGeometry(area.parks.map((p) => p.r), 0.02),
+      ground,
+      parks: onTerrain(polygonGeometry(area.parks.map((p) => p.r), 0.02)),
       water: polygonGeometry(area.water.map((w) => w.r), 0.015),
-      roads: ribbonGeometry(area.roads.filter((r) => r.k === "road"), 0.03),
-      foot: ribbonGeometry(area.roads.filter((r) => r.k === "foot"), 0.035),
-      rail: ribbonGeometry(area.roads.filter((r) => r.k === "rail"), 0.04),
+      roads: onTerrain(ribbonGeometry(area.roads.filter((r) => r.k === "road"), 0.03)),
+      foot: onTerrain(ribbonGeometry(area.roads.filter((r) => r.k === "foot"), 0.035)),
+      rail: onTerrain(ribbonGeometry(area.roads.filter((r) => r.k === "rail"), 0.04)),
     };
     // castings (scene/city/figurines): HO-scale people ~2x real so they read through the tilt-shift blur, die-cast
     // cars ~1.4x, clump trees at real height (8-12 m); paint / outfits per instance (aTint mask, aLook slots)
@@ -253,7 +302,7 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
     const walkers = moving(figure("walk", 0, false, true).scale(2, 2, 2), mats.walkers, mats.walkersDepth, move.walkers.map((w) => ({ ...w, look: w.look % LOOKS.length, c: PAINT[(w.look >> 3) % PAINT.length] })));
     const cars = IDS.map((id, vi) => moving(vehicle(id).scale(1.4, 1.4, 1.4), mats.cars, mats.carsDepth, move.cars.filter((c) => c.color % IDS.length === vi).map((c) => ({ ...c, c: id === "taxi" ? "#f2c230" : PAINT[c.color % PAINT.length] }))));
     const instances = [...trees, ...standing, walkers, ...cars];
-    return { mats, geo, city, simple, instances, disc: { u: uDisc, near: [R0, R1] as const, far: [Math.hypot(hx, hz) * 0.8, Math.hypot(hx, hz) * 1.25] as const } };
+    return { mats, geo, city, simple, instances, vis: uVis, disc: { u: uDisc, near: [R0, R1] as const, far: [Math.min(hx, hz) * 0.55, Math.min(hx, hz) * 0.95] as const /* inside the tile: no straight tile edge (its own sea) survives */ } };
   }, [area, look]);
 
   useEffect(
@@ -267,12 +316,16 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
     },
     [built],
   );
-  // the climb-out disc follows camera height: full surround below ~150 units, a soft disc around the tile by ~420
+  // the climb-out disc follows camera height: full surround below ~95 units, a soft disc around the tile by ~200
+  // (measured on the demo's climbs: aerial holds end at ~75-85 units, the place looks tiny on the ball by ~320)
   useFrame(({ camera }) => {
     if (!built) return;
-    const t = Math.min(1, Math.max(0, (camera.position.y - 150) / 270)), k = t * t * (3 - 2 * t);
+    const t = Math.min(1, Math.max(0, (camera.position.y - 95) / 105)), k = t * t * (3 - 2 * t);
     const { u, near, far } = built.disc;
     u.value.set(near[0] + (far[0] - near[0]) * k, near[1] + (far[1] - near[1]) * k);
+    // solids dissolve a little later than the surround shrinks (the disc reads first), gone by ~300 units up
+    const tv = Math.min(1, Math.max(0, (camera.position.y - 150) / 150));
+    built.vis.value = 1 - tv * tv * (3 - 2 * tv);
   });
   if (!built) return null;
   const { mats, geo } = built;

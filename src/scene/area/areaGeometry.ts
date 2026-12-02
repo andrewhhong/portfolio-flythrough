@@ -3,7 +3,7 @@
  * UVs and per-building tones, flat roofs, street / footway ribbons at real widths, park / water polygons, and
  * seeded scatter points for trees, cars and people. Pure three.js (no React), so it is unit-testable.
  */
-import { BufferGeometry, Float32BufferAttribute, ShapeUtils, Vector2 } from "three";
+import { type BufferAttribute, BufferGeometry, Float32BufferAttribute, ShapeUtils, Vector2 } from "three";
 import type { AreaData } from "./areaPack";
 
 export type Tones = { walls: string[]; roofs: string[] };
@@ -230,4 +230,38 @@ export function movers(area: AreaData, seed = 5, caps = { cars: 360, walkers: 48
     }
   }
   return { cars, walkers, standers };
+}
+
+/**
+ * Drape a flat (non-indexed or indexed) ground layer over terrain: triangles are split until no edge is longer
+ * than `maxEdge` units (every attribute interpolated), then each vertex is lifted by `height(x, z)` and the normals
+ * recomputed, so big park polygons and long road segments follow the slope instead of cutting through it.
+ */
+export function drape(geo: BufferGeometry, height: (x: number, z: number) => number, maxEdge = 1.5): BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  const names = Object.keys(g.attributes);
+  const src = names.map((n) => g.getAttribute(n) as BufferAttribute);
+  const out: number[][] = names.map(() => []);
+  const P = g.getAttribute("position") as BufferAttribute;
+  const vert = (i: number) => src.map((a) => Array.from({ length: a.itemSize }, (_, c) => a.array[i * a.itemSize + c]));
+  const mid = (a: number[][], b: number[][]) => a.map((v, k) => v.map((x, c) => (x + b[k][c]) / 2));
+  const d2 = (a: number[][], b: number[][]) => (a[0][0] - b[0][0]) ** 2 + (a[0][2] - b[0][2]) ** 2;
+  const pi = names.indexOf("position");
+  const emit = (a: number[][], b: number[][], c: number[][], depth: number) => {
+    const ab = d2(a, b), bc = d2(b, c), ca = d2(c, a), m = Math.max(ab, bc, ca);
+    if (m > maxEdge * maxEdge && depth < 10) {
+      // split the longest edge (keeps triangles well shaped)
+      if (m === ab) { const p = mid(a, b); emit(a, p, c, depth + 1); emit(p, b, c, depth + 1); }
+      else if (m === bc) { const p = mid(b, c); emit(a, b, p, depth + 1); emit(a, p, c, depth + 1); }
+      else { const p = mid(c, a); emit(a, b, p, depth + 1); emit(p, b, c, depth + 1); }
+      return;
+    }
+    for (const v of [a, b, c]) v.forEach((vals, k) => out[k].push(...(k === pi ? [vals[0], vals[1] + height(vals[0], vals[2]), vals[2]] : vals)));
+  };
+  for (let i = 0; i < P.count; i += 3) emit(vert(i), vert(i + 1), vert(i + 2), 0);
+  const r = new BufferGeometry();
+  names.forEach((n, k) => r.setAttribute(n, new Float32BufferAttribute(out[k], src[k].itemSize)));
+  r.computeVertexNormals();
+  r.computeBoundingSphere();
+  return r;
 }

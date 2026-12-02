@@ -36,6 +36,8 @@ export type AreaData = {
   /** Low-detail water around the tile (a box `outerHalf` units across each way): the sea / rivers past the edge. */
   surroundWater?: { r: number[] }[];
   outerHalf?: [number, number];
+  /** Elevation (build-area --terrain): n x n heights in units over box [x0, z0, x1, z1], row-major (z rows), >= 0. */
+  terrain?: { n: number; box: [number, number, number, number]; h: number[] };
 };
 
 /** OSM facade material class (MAT in scene/city/massingData.ts) from `building:material` or the building type. */
@@ -285,3 +287,14 @@ export function roadWidth(tags: Record<string, string>): { w: number; k: "road" 
 
 /** Round to 0.01 unit (10 cm) and flatten a ring / polyline. */
 export const flat = (pts: XZ[]): number[] => pts.flatMap(([x, z]) => [Math.round(x * 100) / 100, Math.round(z * 100) / 100]);
+
+/** Height of the area's terrain at (x, z) in units (0 without terrain or outside the grid), bilinear. */
+export function terrainAt(t: AreaData["terrain"], x: number, z: number): number {
+  if (!t) return 0;
+  const [x0, z0, x1, z1] = t.box, n = t.n;
+  const fx = ((x - x0) / (x1 - x0)) * (n - 1), fz = ((z - z0) / (z1 - z0)) * (n - 1);
+  if (fx < 0 || fz < 0 || fx > n - 1 || fz > n - 1) return 0;
+  const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fz)), ax = fx - i, az = fz - j;
+  const h = t.h, k = j * n + i;
+  return (h[k] * (1 - ax) + h[k + 1] * ax) * (1 - az) + (h[k + n] * (1 - ax) + h[k + n + 1] * ax) * az;
+}

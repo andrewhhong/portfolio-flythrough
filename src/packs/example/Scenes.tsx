@@ -25,7 +25,8 @@ const QUAY_LOOK: Partial<AreaLook> = {
   surround: "#93a07c",
   masonrySets: [1, 2],
   walls: ["#d8c4a0", "#cdb48c", "#e2d6c0", "#bfb8ac", "#d6cfc2", "#c9b28e"],
-  roofs: ["#6b625a", "#5a5550", "#7a7268", "#8a7c6a", "#9a5038"],
+  // metal and membrane roofs (no terracotta: the toy grade turns it traffic-cone orange on the wharves and towers)
+  roofs: ["#6b625a", "#5a5550", "#7a7268", "#8a8378", "#6f747a", "#8e8a82"],
   water: "#2f6476",
 };
 // a grey stone old town with slate roofs

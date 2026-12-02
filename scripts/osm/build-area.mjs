@@ -14,6 +14,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { projectLocal } from "../../src/story/project.ts";
 import { ODBL, buildingHeight, clipPolygon, clipPolyline, colourHex, facadeClass, flat, openRing, roadWidth, seaFromCoast, seaFromCoasts, signedArea, stitchRings } from "../../src/scene/area/areaPack.ts";
 import { bboxAround, fetchLayers, geocode } from "./overpass.mjs";
+import { TERRAIN_ATTRIBUTION, terrainSampler } from "./terrain.mjs";
 
 const arg = (k, d) => {
   const eq = process.argv.find((a) => a.startsWith(`--${k}=`)); // --bbox=-33.87,151.20,... (southern latitudes)
@@ -174,7 +175,27 @@ surroundWater.splice(0, Infinity, ...splitCells(surroundWater));
 water.splice(0, Infinity, ...splitCells(water));
 const half = [Math.round(((x1 - x0) / 2) * 100) / 100, Math.round(((z1 - z0) / 2) * 100) / 100];
 const outerHalf = [Math.round(((X1 - X0) / 2) * 100) / 100, Math.round(((Z1 - Z0) / 2) * 100) / 100];
-const area = { v: 1, name, anchor, bbox, half, attribution: `Map data ${ODBL}`, stats, buildings, roads, parks, water, trees, surroundWater, outerHalf };
+// --terrain [--relief k]: an elevation grid over the tile (AWS Terrain Tiles), in units above the tile's lowest
+// point, tapered to 0 over the outer 18 % so the edge meets the flat surround. For hill towns (a castle rock, a
+// ridge); waterfront places read fine flat. --relief scales it (1 = true scale).
+let terrain;
+if (process.argv.includes("--terrain")) {
+  const sample = await terrainSampler(name, bbox);
+  const N = 97, relief = +arg("relief", 1);
+  const [aLat, aLng] = anchor, [px1] = P(aLat, aLng + 0.01), [, pz1] = P(aLat + 0.01, aLng);
+  const lngOf = (x) => aLng + (x / px1) * 0.01, latOf = (z) => aLat + (z / pz1) * 0.01; // P is linear
+  const raw = [];
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) raw.push(sample(latOf(z0 + ((z1 - z0) * j) / (N - 1)), lngOf(x0 + ((x1 - x0) * i) / (N - 1))) / 10);
+  const base = Math.min(...raw), hw = (x1 - x0) / 2, hd = (z1 - z0) / 2;
+  const ss = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const h = raw.map((v, k) => {
+    const i = k % N, j = Math.floor(k / N), dx = Math.min(i, N - 1 - i) / (N - 1) * 2 * hw, dz = Math.min(j, N - 1 - j) / (N - 1) * 2 * hd;
+    return Math.round((v - base) * relief * ss(0, 0.18 * hw, dx) * ss(0, 0.18 * hd, dz) * 100) / 100;
+  });
+  terrain = { n: N, box: [x0, z0, x1, z1].map((v) => Math.round(v * 100) / 100), h };
+  console.log(`terrain: ${(Math.max(...raw) - base) * 10 | 0} m of relief in the tile (base ${(base * 10) | 0} m), relief x${relief}`);
+}
+const area = { v: 1, name, anchor, bbox, half, attribution: `Map data ${ODBL}`, stats, buildings, roads, parks, water, trees, surroundWater, outerHalf, ...(terrain ? { terrain } : {}) };
 const coastline = L.coastline.length ? ` (incl. sea from ${L.coastline.length} coastline way(s))` : "";
 console.log(`anchor ${anchor.join(", ")}  half-extent ${half.join(" x ")} units`);
 console.log(`buildings ${stats.buildings} (height: ${stats.heightTagged} tagged, ${stats.heightFromLevels} from levels, ${stats.heightDefault} default)  roads ${stats.roads}  parks ${stats.parks}  water ${stats.water}${coastline}  trees ${stats.trees}`);
@@ -185,7 +206,7 @@ const json = JSON.stringify(area);
 await writeFile(`${outDir}/${file}`, json);
 // attribution next to the data (one line per area file, replaced on rebuild)
 const attrFile = `${outDir}/ATTRIBUTION.txt`;
-const line = `${file}: ${ODBL}. Derived from OpenStreetMap by scripts/osm/build-area.mjs (bbox ${bbox.join(",")}, ${new Date().toISOString().slice(0, 10)}).`;
+const line = `${file}: ${ODBL}. Derived from OpenStreetMap by scripts/osm/build-area.mjs (bbox ${bbox.join(",")}, ${new Date().toISOString().slice(0, 10)}).${terrain ? ` ${TERRAIN_ATTRIBUTION}.` : ""}`;
 const prev = await readFile(attrFile, "utf8").catch(() => "");
 await writeFile(attrFile, [...prev.split("\n").filter((l) => l && !l.startsWith(`${file}:`)), line].join("\n") + "\n");
 console.log(`wrote ${outDir}/${file} (${(json.length / 1024).toFixed(0)} KB) and its line in ${attrFile}`);

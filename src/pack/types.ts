@@ -27,6 +27,13 @@ export type BeatScript = {
   caption?: Caption;
   /** Globe hops that show life moments (pins / arcs) on the ball. */
   globeMoment?: boolean;
+  /**
+   * Globe hold motion (globe beats). `spin`: extra turns of the ball about its own axis across the hold (default 1
+   * for globeMoment beats so every moment passes the camera, 0 otherwise); `turn`: the hold fraction [start, end]
+   * over which the ball turns from the last place to the next (default [0.12, 0.88]). A long hop reads best with
+   * spin 0 and an early turn (e.g. [0.05, 0.6]): the ball swings over land and rests on the destination.
+   */
+  globe?: { spin?: number; turn?: [number, number] };
 };
 
 /** The camera half of a beat (everything that isn't script). */
