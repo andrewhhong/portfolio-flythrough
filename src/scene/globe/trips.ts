@@ -4,7 +4,10 @@
  * outline from Natural Earth admin-0), the lit-area mask the globe shader reads, and the small shared
  * store the trip controls (ui/TripsUI.tsx) and the lightbox (ui/TripLightbox.tsx) use.
  */
-export type TripPhoto = { src: string; thumb: string; w: number; h: number };
+/** credit / href: photo attribution (CC0 / public-domain / licensed photos), shown under the photo in the lightbox. */
+import { PACK } from "../../pack/active";
+
+export type TripPhoto = { src: string; thumb: string; w: number; h: number; credit?: string; href?: string };
 export type Trip = {
   id: string;
   label: { country: string; years: number[] };
@@ -21,7 +24,7 @@ export const tripAlt = (t: Trip) => `Vacation photo, ${t.label.country}, ${t.lab
 
 let tripsP: Promise<Trip[]> | null = null;
 export function loadTrips(): Promise<Trip[]> {
-  tripsP ??= fetch(`${import.meta.env.BASE_URL}data/vacations.json`)
+  tripsP ??= fetch(`${import.meta.env.BASE_URL}${PACK.config.trips ?? "data/vacations.json"}`)
     .then((r) => (r.ok ? r.json() : { trips: [] }))
     .then((j: { trips: Trip[] }) => j.trips ?? [])
     .catch(() => []);

@@ -406,6 +406,10 @@ export default function TripLightboxView() {
                   )}
                   {/* until the sharp image is in, the thumb carries the alt text */}
                   {!full && i === k && <span className="tlb-sr" role="img" aria-label={tripAlt(trip)} />}
+                  {/* photo attribution (manifest credit / href; required for CC-BY, courteous for CC0 / public domain) */}
+                  {i === k && p.credit && (
+                    <p className="tlb-credit">{p.href ? <a href={p.href} target="_blank" rel="noopener noreferrer">{p.credit}</a> : p.credit}</p>
+                  )}
                 </div>
               </div>
             );

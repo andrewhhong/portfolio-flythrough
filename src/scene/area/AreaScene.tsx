@@ -1,41 +1,118 @@
 /**
  * Draw an OpenStreetMap area file (scripts/osm/build-area.mjs -> public/data/<name>-area.json) as a miniature
- * locale: paved ground, water, parks, streets / footways at real widths, extruded buildings with facade
- * textures and roof tones, trees, cars and people. Use it inside a pack's <LocaleGate>:
+ * locale with the engine's full look:
  *
- *   <LocaleGate id="harbor"><AreaScene file="/data/harbor-area.json" /></LocaleGate>
+ *   buildings  the city skin pipeline (scene/city: massingGeometry + cityMaterial): facade photos / punched
+ *              windows / curtain walls by OSM material, setbacks, parapets, pitched roofs, roof tones (OSM
+ *              roof:colour, else the look's palette), lit windows at night; shadows via the city depth material
+ *   ground     paving + parks + street / footway ribbons (world-xz PBR), FEATHERED past the tile edge
+ *   surround   a land skirt and the surround water (sea / rivers past the tile, from the area file) that
+ *              dissolve into the haze at the outer edge, so flying in / out never shows a square cliff
+ *   water      the engine's animated water (scene/water.ts)
+ *   life       OSM trees (or a seeded scatter in parks), cars on roads, people on footways
  *
- * The file's anchor must equal the locale's anchor in journey.config.ts (the script prints it). It is the
- * fast way to a real place; hand-build the hero landmark on top (docs/open-source/BUILD_A_PLACE.md §5).
+ *   <LocaleGate id="harbor"><AreaScene file={`${import.meta.env.BASE_URL}data/harbor-area.json`} look={LOOK} /></LocaleGate>
+ *
+ * The file's anchor must equal the locale's anchor in journey.config.ts (the script prints it). Pass `look` as a
+ * module-level constant (a new object per render rebuilds the area). Hand-build the hero landmark on top.
  */
+import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
-import { BoxGeometry, Color, ConeGeometry, CylinderGeometry, InstancedMesh, MeshStandardMaterial, Object3D, PlaneGeometry } from "three";
-import { registerLoad } from "../../journey";
+import { Color, InstancedBufferAttribute, Vector2, InstancedMesh, type BufferGeometry, type Material, MeshStandardMaterial, Object3D, PlaneGeometry, SRGBColorSpace } from "three";
+import { journey, registerLoad, timeline } from "../../journey";
+import { ALWAYS, computeGrowth } from "../../story/skyline";
+import { createCityDepthMaterial, createCityMaterial } from "../city/cityMaterial";
+import { LOOKS, clumpTree, figure, loadFigurines, vehicle, type Pose, type VehicleId } from "../city/figurines";
+import { createPropDepthMaterial, createPropMaterial } from "../city/propMaterial";
+import { buildMassing } from "../city/massingGeometry";
+import { MAT_SHIFT, type Building } from "../city/massingData";
 import { useLoadScope } from "../loadScope";
 import { groundMaterial, pbr } from "../pbr";
 import { Staged } from "../Precompile";
+import { FEATHER_ORDER, SURROUND_ORDER, altitudeFade, feather } from "../Surround";
+import { waterMaterial } from "../water";
 import type { AreaData } from "./areaPack";
-import { buildingGeometry, polygonGeometry, ribbonGeometry, scatter, type Tones } from "./areaGeometry";
+import { buildingGeometry, movers, polygonGeometry, ribbonGeometry, rng, scatter, type Tones } from "./areaGeometry";
 
 export type AreaLook = Tones & {
-  /** ambientCG facade texture id (public/assets/tex): Facade020A, Facade018A, Facade019A, Facade001 ... */
+  /** "city" (default): the engine's facade shader; "simple": one tiling facade texture per building (lighter). */
+  skins: "city" | "simple";
+  /** Masonry facade families the city shader draws untagged buildings from (0 brick, 1 brick + stone, 2 grey stone). */
+  masonrySets: number[];
+  /** "simple" skins only: ambientCG facade texture id (public/assets/tex). */
   facade: string;
-  /** Ground under everything (plazas / sidewalks) and park grass tints. */
+  /** Plazas / sidewalks, park grass, the land skirt past the tile, water. */
   ground: string;
   grass: string;
+  surround: string;
   water: string;
+  /** Feather width at the tile edge (units, 1 = 10 m). */
+  edge: number;
   seed: number;
+  /**
+   * Skyline erect (optional): the buildings rise in a ring outward from `from` (x, z units) while the reader
+   * travels INTO `beat` (and peel in the other scroll direction: story/skyline.ts). Buildings within
+   * `keep` units of `from` are always complete (the place must be real from its first frame). Off by default.
+   */
+  erect?: { beat: string; from?: [number, number]; keep?: number; portion?: [number, number]; growth?: number };
 };
 
+/**
+ * Climb-out disc: alpha *= 1 - smoothstep(uDisc.x, uDisc.y, |xz|). Near the ground the disc is wider than the
+ * surround (no effect); as the camera climbs to the globe it shrinks to a soft circle just past the tile, so the
+ * place rises off the ball as a feathered disc instead of a rectangle of land and sea (AreaScene drives uDisc).
+ */
+function climbDisc<T extends MeshStandardMaterial>(m: T, uDisc: { value: Vector2 }, xz: "vGxz" | "vWxz"): T {
+  m.transparent = true;
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    prev.call(m, sh, r);
+    sh.uniforms.uDisc = uDisc;
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform vec2 uDisc;")
+      .replace("#include <dithering_fragment>", `#include <dithering_fragment>\ngl_FragColor.a *= 1.0 - smoothstep(uDisc.x, uDisc.y, length(${xz}));`);
+  };
+  const key = m.customProgramCacheKey();
+  m.customProgramCacheKey = () => `${key}-disc`;
+  return m;
+}
+
 export const DEFAULT_LOOK: AreaLook = {
+  skins: "city",
+  masonrySets: [0, 1, 2],
   facade: "Facade020A",
   walls: ["#d9cbb4", "#e6dcc8", "#c9a98a", "#efe6d6", "#b88d6c", "#d4b896"],
   roofs: ["#a35a3f", "#9a5038", "#6b625a", "#b0694a", "#5a5550"],
   ground: "#c9c3b8",
   grass: "#8fa36e",
+  surround: "#9aa58a",
   water: "#3d6a78",
+  edge: 22,
   seed: 7,
 };
+
+/** Area buildings -> the city pipeline's Building records (+ per-building roof colours as "measured" RGBA). */
+export function areaBuildings(area: AreaData, look: AreaLook): { buildings: Building[]; roofRgb: Uint8Array } {
+  const r = rng(look.seed + 17);
+  const roofs = look.roofs.map((h) => new Color().setStyle(h, SRGBColorSpace));
+  const roofRgb = new Uint8Array(area.buildings.length * 4);
+  const buildings = area.buildings.map((b, i) => {
+    const ring = Float32Array.from(b.r);
+    let cx = 0, cz = 0;
+    for (let k = 0; k < ring.length; k += 2) (cx += ring[k]), (cz += ring[k + 1]);
+    const n = ring.length / 2;
+    // tagged roof colours are often pure "orange" / "red": muted 40 % toward grey so they read as real tile
+    let c = roofs[Math.floor(r() * roofs.length)];
+    if (b.rc) {
+      const t = new Color().setStyle(b.rc, SRGBColorSpace), l = t.r * 0.3 + t.g * 0.59 + t.b * 0.11;
+      c = t.lerp(new Color(l, l, l), 0.4);
+    }
+    const s = c.clone().convertLinearToSRGB();
+    roofRgb.set([Math.round(s.r * 255), Math.round(s.g * 255), Math.round(s.b * 255), 255], i * 4);
+    return { cx: cx / n, cz: cz / n, h: b.h, minH: b.mh ?? 0, heightM: b.h * 10, ring, flags: (b.m ?? 0) << MAT_SHIFT, ...(b.g ? { gable: true } : {}) } as Building;
+  });
+  return { buildings, roofRgb };
+}
 
 export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial<AreaLook> }) {
   const look = useMemo(() => ({ ...DEFAULT_LOOK, ...lookIn }), [lookIn]);
@@ -44,9 +121,11 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
   useEffect(() => {
     let alive = true;
     void registerLoad(
-      fetch(file)
-        .then((r) => (r.ok ? (r.json() as Promise<AreaData>) : Promise.reject(new Error(`${file}: HTTP ${r.status}`))))
-        .then((a) => alive && setArea(a))
+      Promise.all([
+        fetch(file).then((r) => (r.ok ? (r.json() as Promise<AreaData>) : Promise.reject(new Error(`${file}: HTTP ${r.status}`)))),
+        loadFigurines().catch(() => null), // die-cast cars (public/assets/figurines); boxes if it fails
+      ])
+        .then(([a]) => alive && setArea(a))
         .catch((e) => console.warn("[AreaScene]", e)),
       scope,
     );
@@ -55,61 +134,126 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
 
   const built = useMemo(() => {
     if (!area) return null;
-    const { walls, roofs } = buildingGeometry(area, look, 1.2, look.seed);
+    const [hx, hz] = area.half;
+    const [ox, oz] = area.outerHalf ?? [hx * 3, hz * 3];
+    const R0 = Math.min(ox, oz) * 0.62, R1 = Math.min(ox, oz) * 0.98; // the surround dissolves between R0 and R1
+    const tile: [number, number, number, number] = [-hx, -hz, hx, hz];
+    // buildings: the city pipeline (or the light simple walls)
+    let city: { geometry: import("three").BufferGeometry }[] = [];
+    let simple: ReturnType<typeof buildingGeometry> | null = null;
+    if (look.skins === "city") {
+      const { buildings, roofRgb } = areaBuildings(area, look);
+      const e = look.erect;
+      const growth = e
+        ? computeGrowth(
+            buildings.map((b) => ({ cx: b.cx, cz: b.cz, heightM: b.heightM, corridor: false, outerTower: true })),
+            timeline,
+            journey.direction,
+            { policy: "erect", completeAround: [e.from?.[0] ?? 0, 0, e.from?.[1] ?? 0], completeRadius: e.keep ?? 8, towerMinHeightM: 0, growth: e.growth ?? 0.03, waves: [{ kind: "radial", select: "outer-towers", beat: e.beat, from: [e.from?.[0] ?? 0, 0, e.from?.[1] ?? 0], portion: e.portion ?? [0.1, 0.85] }] },
+          )
+        : new Float32Array(buildings.length * 2).fill(ALWAYS);
+      city = buildMassing(buildings, growth, () => true, 80, roofRgb);
+    } else simple = buildingGeometry(area, look, 1.2, look.seed);
     const life = scatter(area, look.seed + 1);
+    const move = movers(area, look.seed + 2);
     const o = new Object3D();
-    const inst = (geo: BufferGeometryLike, mat: MeshStandardMaterial, pts: { x: number; z: number; s?: number; rot?: number; c?: string }[]) => {
+    /** Static instances (trees, standing figures): one InstancedMesh per geometry variant. */
+    const statics = (geo: BufferGeometry, mat: Material, depth: Material, pts: { x: number; z: number; s?: number; yaw?: number; look?: number; c?: string }[]) => {
       const m = new InstancedMesh(geo, mat, Math.max(1, pts.length));
       m.count = pts.length;
+      const lookA = new Float32Array(Math.max(1, pts.length));
       pts.forEach((p, i) => {
         o.position.set(p.x, 0.03, p.z);
-        o.rotation.set(0, p.rot ?? 0, 0);
+        o.rotation.set(0, p.yaw ?? 0, 0);
         o.scale.setScalar(p.s ?? 1);
         o.updateMatrix();
         m.setMatrixAt(i, o.matrix);
-        if (p.c) m.setColorAt(i, new Color(p.c));
+        m.setColorAt(i, new Color(p.c ?? "#ffffff"));
+        lookA[i] = p.look ?? 0;
       });
+      geo.setAttribute("aLook", new InstancedBufferAttribute(lookA, 1));
+      m.customDepthMaterial = depth;
       m.castShadow = m.receiveShadow = true;
       return m;
     };
+    /** GPU movers (propMaterial PROP_MOVING): identity instance matrices; the shader walks aA -> aB. */
+    const moving = (geo: BufferGeometry, mat: Material, depth: Material, list: { a: [number, number]; b: [number, number]; speed: number; phase: number; look?: number; c?: string }[]) => {
+      const n = Math.max(1, list.length), A = new Float32Array(n * 3), B = new Float32Array(n * 3), M = new Float32Array(n * 2), L = new Float32Array(n);
+      list.forEach((v, i) => {
+        A.set([v.a[0], 0.035, v.a[1]], i * 3);
+        B.set([v.b[0], 0.035, v.b[1]], i * 3);
+        M.set([v.speed, v.phase], i * 2);
+        L[i] = v.look ?? 0;
+      });
+      geo.setAttribute("aA", new InstancedBufferAttribute(A, 3));
+      geo.setAttribute("aB", new InstancedBufferAttribute(B, 3));
+      geo.setAttribute("aMove", new InstancedBufferAttribute(M, 2));
+      geo.setAttribute("aLook", new InstancedBufferAttribute(L, 1));
+      const m = new InstancedMesh(geo, mat, n);
+      m.count = list.length;
+      list.forEach((v, i) => m.setColorAt(i, new Color(v.c ?? "#ffffff")));
+      m.customDepthMaterial = depth;
+      m.castShadow = true;
+      m.frustumCulled = false; // movers leave their bounding sphere
+      return m;
+    };
+    const fadeOuter = `(1.0 - smoothstep(${R0.toFixed(1)}, ${R1.toFixed(1)}, length(vWxz)))`;
+    const uDisc = { value: new Vector2(R1 * 2, R1 * 2.1) };
     const mats = {
-      ground: groundMaterial({ id: "PavingStones138", scale: 1.2, tint: look.ground, offset: 1, farFade: true }),
-      grass: groundMaterial({ id: "Grass004", scale: 0.35, tint: look.grass, offset: 3, farFade: true }),
-      water: new MeshStandardMaterial({ color: look.water, roughness: 0.12, metalness: 0.25, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
-      road: groundMaterial({ id: "Asphalt031", scale: 0.6, tint: "#8d8a86", offset: 2, farFade: true }),
-      foot: groundMaterial({ id: "PavingStones138", scale: 1.6, tint: "#cfc8bb", offset: 5, farFade: true }),
-      rail: new MeshStandardMaterial({ color: "#5b534c", roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }),
+      // the land skirt past the tile, dissolving in a circle into the haze
+      // every flat layer fades out with altitude (Surround altitudeFade, uAltFade from the rig): from a globe hop the
+      // patch must not read as a square pasted on the ball; the buildings dissolve on their own (city shader)
+      skirt: climbDisc(altitudeFade(feather(groundMaterial({ id: "Grass004", scale: 0.08, tint: look.surround, farFade: true }), { circle: [0, 0, R0], width: R1 - R0 })), uDisc, "vGxz"),
+      surroundWater: climbDisc(altitudeFade(waterMaterial({ color: look.water, fade: fadeOuter, offset: 3 })), uDisc, "vWxz"),
+      // the tile's paving, feathered past the tile edge onto the skirt / surround water
+      ground: climbDisc(altitudeFade(feather(groundMaterial({ id: "PavingStones138", scale: 1.2, tint: look.ground, offset: 1, farFade: true }), { rect: tile, width: look.edge })), uDisc, "vGxz"),
+      grass: altitudeFade(groundMaterial({ id: "Grass004", scale: 0.35, tint: look.grass, offset: 3, farFade: true })),
+      water: climbDisc(altitudeFade(waterMaterial({ color: look.water, offset: 4 })), uDisc, "vWxz"),
+      road: altitudeFade(groundMaterial({ id: "Asphalt031", scale: 0.6, tint: "#8d8a86", offset: 2, farFade: true })),
+      foot: altitudeFade(groundMaterial({ id: "PavingStones138", scale: 1.6, tint: "#cfc8bb", offset: 5, farFade: true })),
+      rail: altitudeFade(new MeshStandardMaterial({ color: "#5b534c", roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 })),
+      tree: createPropMaterial({ roughness: 0.85 }),
+      treeDepth: createPropDepthMaterial({}),
+      people: createPropMaterial({ look: true, tintMask: true, roughness: 0.7 }),
+      peopleDepth: createPropDepthMaterial({ look: true, tintMask: true }),
+      walkers: createPropMaterial({ moving: true, look: true, tintMask: true, roughness: 0.7 }),
+      walkersDepth: createPropDepthMaterial({ moving: true, look: true, tintMask: true }),
+      cars: createPropMaterial({ moving: true, tintMask: true, roughness: 0.35, metalness: 0.35, glow: "#fff1c8" }),
+      carsDepth: createPropDepthMaterial({ moving: true, tintMask: true }),
+      city: createCityMaterial({ masonrySets: look.masonrySets, variety: true }),
+      cityDepth: createCityDepthMaterial(),
       facade: new MeshStandardMaterial({ map: pbr(look.facade, "color").value, normalMap: pbr(look.facade, "normal").value, vertexColors: true, roughness: 0.85 }),
       roof: new MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }),
-      leaf: new MeshStandardMaterial({ color: "#5d7f45", roughness: 0.9 }),
-      trunk: new MeshStandardMaterial({ color: "#5a4636", roughness: 0.9 }),
-      car: new MeshStandardMaterial({ color: "#ffffff", roughness: 0.4, metalness: 0.3 }),
-      person: new MeshStandardMaterial({ color: "#ffffff", roughness: 0.7 }),
     };
-    pbr(look.facade, "color").ready.then((t) => ((mats.facade.map = t), (mats.facade.needsUpdate = true)));
-    pbr(look.facade, "normal").ready.then((t) => ((mats.facade.normalMap = t), (mats.facade.needsUpdate = true)));
-    const [hx, hz] = area.half;
-    // the data box itself plus a thin rim: a tabletop diorama edge (beyond it the fog and the desk globe take over)
-    const ground = new PlaneGeometry(2 * hx + 4, 2 * hz + 4, 96, 96).rotateX(-Math.PI / 2);
-    const carCols = ["#c23b2e", "#2f5d8a", "#e8e4da", "#2b2b2b", "#d9a43a", "#5f7f5a"], tones = ["#d9c8b0", "#3b3b46", "#b0483c", "#e9e4d8", "#4f6f8f", "#c9a24a"];
+    if (simple) {
+      pbr(look.facade, "color").ready.then((t) => ((mats.facade.map = t), (mats.facade.needsUpdate = true)));
+      pbr(look.facade, "normal").ready.then((t) => ((mats.facade.normalMap = t), (mats.facade.needsUpdate = true)));
+    }
     const geo = {
-      ground,
+      skirt: new PlaneGeometry(2 * ox, 2 * oz, 64, 64).rotateX(-Math.PI / 2).translate(0, -0.09, 0),
+      // just ABOVE the paving (y 0): the paving feathers past the tile edge, and under the sea that band read as murky
+      // green (beige at half alpha over blue); sea covering paving is right, the tile's own water sits above it again
+      surroundWater: polygonGeometry((area.surroundWater ?? []).map((w) => w.r), 0.008),
+      ground: new PlaneGeometry(2 * (hx + look.edge), 2 * (hz + look.edge), 96, 96).rotateX(-Math.PI / 2),
       parks: polygonGeometry(area.parks.map((p) => p.r), 0.02),
       water: polygonGeometry(area.water.map((w) => w.r), 0.015),
       roads: ribbonGeometry(area.roads.filter((r) => r.k === "road"), 0.03),
       foot: ribbonGeometry(area.roads.filter((r) => r.k === "foot"), 0.035),
       rail: ribbonGeometry(area.roads.filter((r) => r.k === "rail"), 0.04),
-      walls,
-      roofs,
     };
-    // trees ~real height; cars ~1.5x and people ~2x real so they read through the tilt-shift blur
-    const instances = [
-      inst(new ConeGeometry(0.55, 1.4, 7).translate(0, 1.5, 0), mats.leaf, life.trees.map(([x, z, s]) => ({ x, z, s }))),
-      inst(new CylinderGeometry(0.08, 0.1, 0.9, 5).translate(0, 0.45, 0), mats.trunk, life.trees.map(([x, z, s]) => ({ x, z, s }))),
-      inst(new BoxGeometry(0.3, 0.2, 0.66).translate(0, 0.1, 0), mats.car, life.cars.map(([x, z, rot], i) => ({ x, z, rot, c: carCols[i % carCols.length] }))),
-      inst(new CylinderGeometry(0.05, 0.06, 0.34, 5).translate(0, 0.17, 0), mats.person, life.people.map(([x, z], i) => ({ x, z, c: tones[i % tones.length] }))),
-    ];
-    return { mats, geo, instances };
+    // castings (scene/city/figurines): HO-scale people ~2x real so they read through the tilt-shift blur, die-cast
+    // cars ~1.4x, clump trees at real height (8-12 m); paint / outfits per instance (aTint mask, aLook slots)
+    const PAINT = ["#b8352b", "#2d5a8c", "#e8e4da", "#2b2b2d", "#d9a43a", "#5f7f5a", "#8a8d91", "#ffffff", "#7b2d3b"];
+    // clump-tree crowns are grey flock (aTint = 1): the instance colour IS the foliage (unset = white trees)
+    const FOLIAGE = ["#5f8a43", "#4f7a3a", "#6d9448", "#577f3c", "#7a9a4e"];
+    const IDS: VehicleId[] = ["sedan", "suv", "hatch", "taxi", "van"];
+    const trees = [0, 1, 2].map((v) => statics(clumpTree(look.seed + v, 1 + v * 0.15), mats.tree, mats.treeDepth, life.trees.filter((_, i) => i % 3 === v).map(([x, z, s], i) => ({ x, z, s: s * 1.1, yaw: x * 7.1, c: FOLIAGE[(i * 7 + v) % FOLIAGE.length] }))));
+    const POSES: Pose[] = ["stand", "photo", "sit", "stand"];
+    const standing = POSES.slice(0, 3).map((pose, pi) => statics(figure(pose, 0, false, true).scale(2, 2, 2), mats.people, mats.peopleDepth, move.standers.filter((s) => POSES[s.pose] === pose || (pi === 0 && s.pose === 3)).map((s) => ({ x: s.x, z: s.z, yaw: s.yaw, look: s.look % LOOKS.length, c: PAINT[s.look % PAINT.length] }))));
+    const walkers = moving(figure("walk", 0, false, true).scale(2, 2, 2), mats.walkers, mats.walkersDepth, move.walkers.map((w) => ({ ...w, look: w.look % LOOKS.length, c: PAINT[(w.look >> 3) % PAINT.length] })));
+    const cars = IDS.map((id, vi) => moving(vehicle(id).scale(1.4, 1.4, 1.4), mats.cars, mats.carsDepth, move.cars.filter((c) => c.color % IDS.length === vi).map((c) => ({ ...c, c: id === "taxi" ? "#f2c230" : PAINT[c.color % PAINT.length] }))));
+    const instances = [...trees, ...standing, walkers, ...cars];
+    return { mats, geo, city, simple, instances, disc: { u: uDisc, near: [R0, R1] as const, far: [Math.hypot(hx, hz) * 0.8, Math.hypot(hx, hz) * 1.25] as const } };
   }, [area, look]);
 
   useEffect(
@@ -117,27 +261,43 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
       if (!built) return;
       Object.values(built.mats).forEach((m) => m.dispose());
       Object.values(built.geo).forEach((g) => g.dispose());
+      built.city.forEach((c) => c.geometry.dispose());
+      if (built.simple) (built.simple.walls.dispose(), built.simple.roofs.dispose());
       built.instances.forEach((m) => m.geometry.dispose());
     },
     [built],
   );
+  // the climb-out disc follows camera height: full surround below ~150 units, a soft disc around the tile by ~420
+  useFrame(({ camera }) => {
+    if (!built) return;
+    const t = Math.min(1, Math.max(0, (camera.position.y - 150) / 270)), k = t * t * (3 - 2 * t);
+    const { u, near, far } = built.disc;
+    u.value.set(near[0] + (far[0] - near[0]) * k, near[1] + (far[1] - near[1]) * k);
+  });
   if (!built) return null;
   const { mats, geo } = built;
   return (
     <Staged token={built} name={`area:${file}`} counted={false}>
-      <mesh geometry={geo.ground} material={mats.ground} receiveShadow />
-      <mesh geometry={geo.water} material={mats.water} receiveShadow />
+      <mesh geometry={geo.skirt} material={mats.skirt} renderOrder={SURROUND_ORDER} receiveShadow />
+      <mesh geometry={geo.surroundWater} material={mats.surroundWater} renderOrder={FEATHER_ORDER + 0.5} />
+      <mesh geometry={geo.ground} material={mats.ground} renderOrder={FEATHER_ORDER} receiveShadow />
+      <mesh geometry={geo.water} material={mats.water} renderOrder={FEATHER_ORDER + 1} receiveShadow />
       <mesh geometry={geo.parks} material={mats.grass} receiveShadow />
       <mesh geometry={geo.roads} material={mats.road} receiveShadow />
       <mesh geometry={geo.foot} material={mats.foot} receiveShadow />
       <mesh geometry={geo.rail} material={mats.rail} receiveShadow />
-      <mesh geometry={geo.walls} material={mats.facade} castShadow receiveShadow />
-      <mesh geometry={geo.roofs} material={mats.roof} castShadow receiveShadow />
+      {built.city.map((c, i) => (
+        <mesh key={i} geometry={c.geometry} material={mats.city} customDepthMaterial={mats.cityDepth} castShadow receiveShadow />
+      ))}
+      {built.simple && (
+        <>
+          <mesh geometry={built.simple.walls} material={mats.facade} castShadow receiveShadow />
+          <mesh geometry={built.simple.roofs} material={mats.roof} castShadow receiveShadow />
+        </>
+      )}
       {built.instances.map((m, i) => (
         <primitive key={i} object={m} />
       ))}
     </Staged>
   );
 }
-
-type BufferGeometryLike = ConstructorParameters<typeof InstancedMesh>[0];

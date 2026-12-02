@@ -183,3 +183,51 @@ export function scatter(area: AreaData, seed = 3) {
   }
   return { trees, cars, people };
 }
+
+export type Mover = { a: [number, number]; b: [number, number]; speed: number; phase: number };
+/**
+ * Moving life along the area's own lines (GPU-animated by scene/city/propMaterial: aA -> aB at `speed` units/s):
+ * cars on carriageways (kept to the right of travel, both directions on wide roads), pedestrians on footways, and
+ * standing / sitting figures in parks and squares. Deterministic (seeded).
+ */
+export function movers(area: AreaData, seed = 5, caps = { cars: 360, walkers: 480, standers: 260 }) {
+  const r = rng(seed);
+  const cars: (Mover & { color: number })[] = [], walkers: (Mover & { look: number })[] = [], standers: { x: number; z: number; yaw: number; pose: number; look: number }[] = [];
+  for (const road of area.roads) {
+    const p = road.p;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3], len = Math.hypot(bx - ax, bz - az);
+      if (len < 1.2) continue;
+      const nx = (bz - az) / len, nz = -(bx - ax) / len; // right of travel a -> b
+      if (road.k === "road" && road.w >= 0.6) {
+        const lanes = road.w >= 1.1 ? [1, -1] : [1];
+        for (const dir of lanes)
+          for (let k = 0; k < Math.max(1, Math.round(len / 7)); k++) {
+            if (r() > 0.55 || cars.length >= caps.cars) continue;
+            const off = road.w * 0.24;
+            const A: [number, number] = dir > 0 ? [ax + nx * off, az + nz * off] : [bx - nx * off, bz - nz * off];
+            const B: [number, number] = dir > 0 ? [bx + nx * off, bz + nz * off] : [ax - nx * off, az - nz * off];
+            cars.push({ a: A, b: B, speed: 0.7 + r() * 0.5, phase: r(), color: Math.floor(r() * 1000) });
+          }
+      } else if (road.k === "foot") {
+        for (let k = 0; k < Math.max(1, Math.round(len / 3)); k++) {
+          if (r() > 0.6 || walkers.length >= caps.walkers) continue;
+          const side = (r() - 0.5) * road.w * 0.6, fwd = r() < 0.5;
+          const A: [number, number] = [ax + nx * side, az + nz * side], B: [number, number] = [bx + nx * side, bz + nz * side];
+          walkers.push({ a: fwd ? A : B, b: fwd ? B : A, speed: 0.1 + r() * 0.05, phase: r(), look: Math.floor(r() * 1000) });
+        }
+      }
+    }
+  }
+  for (const pk of area.parks) {
+    if (!/park|garden|square|village_green|grass|playground|pedestrian/.test(pk.k)) continue;
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < pk.r.length; i += 2) (x0 = Math.min(x0, pk.r[i])), (x1 = Math.max(x1, pk.r[i])), (z0 = Math.min(z0, pk.r[i + 1])), (z1 = Math.max(z1, pk.r[i + 1]));
+    const want = Math.min(30, Math.round(((x1 - x0) * (z1 - z0)) / 10));
+    for (let k = 0, t = 0; k < want && t < want * 4 && standers.length < caps.standers; t++) {
+      const x = x0 + r() * (x1 - x0), z = z0 + r() * (z1 - z0);
+      if (inRing(x, z, pk.r)) (standers.push({ x, z, yaw: r() * Math.PI * 2, pose: Math.floor(r() * 4), look: Math.floor(r() * 1000) }), k++);
+    }
+  }
+  return { cars, walkers, standers };
+}

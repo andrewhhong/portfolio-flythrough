@@ -1,1 +1,4 @@
 harbor-area.json: © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright). Derived from OpenStreetMap by scripts/osm/build-area.mjs (bbox 38.701622,-9.143883,38.713378,-9.128917, 2026-12-02).
+oldtown-area.json: © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright). Derived from OpenStreetMap by scripts/osm/build-area.mjs (bbox 55.9446,-3.2026,55.9554,-3.1834, 2026-12-02).
+quay-area.json: © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright). Derived from OpenStreetMap by scripts/osm/build-area.mjs (bbox -33.8665,151.2044,-33.8555,151.2176, 2026-12-02).
+Note (quay-area.json): built with --water-relation 15522136 (Port Jackson, OSM relation; the water layer skips relations with 150+ members).

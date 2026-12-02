@@ -1,0 +1,231 @@
+# Features: what the engine does, and how to use each piece
+
+This is the feature audit of the original fly-through (the author's own journey pack) against this public engine,
+followed by one guide section per feature: what it is, how a pack configures it, the tuning lessons that took the
+original project several rounds to learn, and how to check it visually with the person whose site it is.
+
+If you are handing the job to a coding agent, give it [`ONE_SHOT.md`](ONE_SHOT.md) as well; it points back here.
+
+## Audit
+
+"Engine" means the code ships in this repository. "Demo" means the example journey (`src/packs/example`, the live
+demo) shows it. Personal scenes (the author's offices, campus, home town) are not part of the public copy; where
+one of them used a technique worth having, the technique was generalised into the engine.
+
+| # | Feature (original site) | Where it lives | Engine | Demo | Notes |
+|---|---|---|---|---|---|
+| 1 | Tilt-shift miniature look: narrow focal band, bokeh, toy grade, grain, vignette | `scene/Grade.tsx`, palette `focusY` / `tiltBlur` | yes | yes | per-beat palette |
+| 2 | HDRI lighting, sky, soft shadows, AO | `scene/Sky.tsx`, `envMaps.ts`, `Grade.tsx` | yes | yes | |
+| 3 | Day → sunset → night across beats, lit windows | palette `night`, `scene/night.ts`, city shader | yes | yes | sunset beat |
+| 4 | Locale dissolve when flying between places | `scene/curve.ts`, `LocaleGate.tsx`, city shader dither | yes | yes | automatic |
+| 5 | Feathered tile edges (no hard square where the model ends) | `Surround.tsx` `feather()` | yes | yes | `AreaScene` applies it (§1) |
+| 6 | Land / sea surround past the tile, dissolving into haze | `AreaScene` skirt + `surroundWater` | yes | yes | from OSM water + coastline (§1). The original's US aerial-photo surround (`Surround`, USGS orthos) ships too, but its data pipeline is per-place and US-only |
+| 7 | Ground fades with altitude on globe hops (no map pasted on the ball) | `Surround.tsx` `altitudeFade()` | yes | yes | `AreaScene` applies it (§1) |
+| 8 | Facade shader skins: window grids, masonry / glass / concrete classes, night windows | `scene/city/cityMaterial.ts` | yes | yes | `AreaScene` skins `"city"` (§2) |
+| 9 | Massing from footprints: setbacks, gabled roofs, roof colours | `scene/city/massingGeometry.ts` | yes | yes | OSM `roof:shape`, `roof:colour`, `building:material` (§2) |
+| 10 | Skyline erect / peel as you arrive | `story/skyline.ts`, city shader | yes | no | `AreaLook.erect` (§3). Opt-in: don't use it on the opening place |
+| 11 | Water shader (waves, glints, shoreline fade) | `scene/water.ts` | yes | yes | |
+| 12 | Castings: HO-scale people in outfits, die-cast cars, clump trees | `scene/city/figurines.ts`, `propMaterial.ts` | yes | yes | moved into the engine in this round (§4) |
+| 13 | Moving life: cars in lanes, people walking footways (GPU-animated) | `propMaterial.ts` `moving`, `area/areaGeometry.ts` `movers()` | yes | yes | §4 |
+| 14 | Street furniture: lamps, kiosks, stalls, benches, statues | `figurines.ts` | yes | no | castings ship; place them by hand (BUILD_A_PLACE §5) |
+| 15 | Hand-modelled hero landmarks | the author's place scenes | pattern only | template | `ExampleTown.tsx` hero + BUILD_A_PLACE "Building it up by hand" |
+| 16 | City-scale official 3D models, Times Square sign atlas | the author's NYC scene | no | no | data-specific; not generic |
+| 17 | Desk globe with four switchable looks | `scene/globe/*`, `?globe=` | yes | yes | |
+| 18 | Globe hops between places (the ball turns to the next place, dive in) | `story/globe.ts`, beats | yes | yes | §5 |
+| 19 | Life moments on the globe: pins, work-trip arcs | `story/moments.ts`, `JourneyConfig.moments` | yes | yes | §5 |
+| 20 | Vacation photo spots: lit countries, click for a photo lightbox | `globe/TripLayer.tsx`, `ui/TripsUI.tsx`, `ui/TripLightbox*.tsx` | yes | yes | §6. New this round: per-photo credit line, pack-set manifest path |
+| 21 | Privacy-safe photo pipeline (EXIF stripped, coordinates rounded) | `scripts/photos/vacation.mjs` | yes | yes | §6. New: `photos.json` sidecar for photos without GPS (stock / CC0) |
+| 22 | CV / bio info layer keyed to beats, contact card | `ui/InfoLayer.tsx`, `JourneyConfig.info` | yes | yes | |
+| 23 | Phone / no-WebGL fallback: prerendered video or static story | `ui/FallbackFlight.tsx`, `StaticStory.tsx` | yes | yes | static story (no video published) |
+| 24 | Drag to look around during holds | `ui/DragLook.tsx` | yes | yes | |
+| 25 | OSM area pipeline (one command per place) | `scripts/osm/build-area.mjs` | yes | yes | §7 |
+| 26 | Train / route lines between places | the author's scene | no | no | build it as a locale or a hero (BUILD_A_PLACE §5) |
+| 27 | Live photoreal map tiles for one area | the author's pack (flag) | no | no | excluded by design (licensing) |
+
+Coverage: everything generic in the original is in the engine; rows 15 and 26 are techniques you hand-build per
+place, row 16 is data the original had for one city only, row 27 is deliberately excluded.
+
+---
+
+## 1. Edges and surround
+
+**What it is.** A model that just stops at a square edge looks like a cut-out on a table. The engine dissolves every
+edge instead:
+
+- the tile's paving feathers out over `edge` units past the tile rectangle;
+- a grass **skirt** and the **surround water** (OSM water polygons plus sea rebuilt from the coastline, in a box 6x
+  the tile) carry the land and sea on, fading out in a circle into the haze;
+- every flat layer fades with camera altitude (`altitudeFade`), so a globe hop never shows the place as a square
+  pasted on the ball; buildings dissolve on their own.
+
+**Configure.** `AreaScene` does all of it. Knobs (`AreaLook`): `edge` (feather width, default 22 units),
+`surround` (skirt tint), `water`. The surround box is set when building the data: `build-area.mjs --surround 6`.
+
+**Lessons.**
+- **Make the surround bigger than the widest shot.** With a 3x box the aerial beat saw past the fade, and the desk
+  globe (it sits under every place) showed through as giant blurred dots. 6x covers a high oblique; go 8x for very
+  wide or low shots.
+- **Join all coastline pieces.** An estuary has coastline on both banks; closing each piece alone makes no water
+  (or water over land). `seaFromCoasts` walks every piece around the box edge, and drops tiny closed loops that
+  break chains.
+- **Sea goes above the paving feather.** With the sea under the paving, the half-transparent feather band read as
+  a murky green stripe along the tile edge. The surround water now sits a hair above the paving.
+- **One water surface.** Give tile water and surround water the same material settings; a matte far sea next to a
+  glinting near sea shows a seam on the horizon.
+- **Strange blobs past the edge are usually the globe**, not a shader bug: render with `?post=0`; if they stay,
+  it's geometry.
+- **Cut big water into cells.** The scene bends every vertex onto the globe (`curve.ts`); a sea triangle hundreds of
+  units long sags as a chord under the skirt and shows straight-edged holes. `build-area` cuts water polygons into
+  40-unit cells (found by the one-shot build, below).
+- **Tint the skirt per place** (`surround`): a dense city ending against bright grass reads as a cut-out; a dusty
+  or built-up tone close to the city's ground softens it.
+- **Shrink the surround as the camera climbs.** Climbing out, the whole 6x surround came into view as a rectangle of
+  land and sea on the ball. `AreaScene` now shrinks the surround's circular fade with camera height (from ~150 to
+  ~420 units up), so the place leaves as a soft disc: a miniature sitting on its spot on the globe. The dissolving
+  buildings still show for a moment over the ball; that's the dissolve, keep the climb-out fast and vertical.
+
+**Verify with the user.**
+`npm run shots -- --only <aerial beat>,<globe beat>` and look for: no straight edge anywhere in the aerial; sea
+continuous past the tile; nothing round and blurry beyond the skirt; in the globe frame, no square patch at the
+place. Show the aerial and the globe frame side by side and ask "does anything look like the edge of a model?"
+
+## 2. Building skins and materials
+
+**What it is.** The city shader draws window grids, storeys, masonry / glass / concrete / metal facades, roof
+colours and lit windows at night, without a texture per building. Each OSM building carries a facade class
+(`m`: from `building:material`, or the building type: 1 glass, 2 brick, 3 stone, 4 concrete, 5 metal), a roof
+colour (`rc`, from `roof:colour`) and a pitched roof flag (`g`, from `roof:shape`, or small houses).
+
+**Configure.** `AreaLook.skins: "city"` (default) or `"simple"` (one facade texture, lighter); `masonrySets`
+(which masonry families untagged buildings draw from: 0 brick, 1 brick + stone, 2 grey stone); `walls` / `roofs`
+(palettes for untagged buildings); `seed`.
+
+**Lessons.**
+- **Mute tagged colours.** OSM `roof:colour=orange` is pure orange; at miniature scale it glows. Tagged roof colours
+  are pulled 40 % toward grey.
+- **Pick masonry per city.** A northern brick town is `[0]`, a stone old town `[2]`, a mix `[0, 1, 2]`. Ask the user
+  for one reference photo of a typical street. There is no stucco family: for pastel render towns use `[1, 2]`
+  with a pale `walls` palette.
+- **Tagged roofs can still look hot** (orange wharf sheds): muting is 40 %; if a few dominate a shot, that's the
+  data, and the fix is a palette roof (drop `rc` for that building in a small post-process) rather than more muting.
+- **Default heights are guesses.** The build report prints how many heights were tagged / from levels / default.
+  Over half default means: fix the landmarks by hand.
+
+**Verify.** A street-level beat (high oblique, ~15 units up): windows read as a regular grid, ground floors differ
+from upper floors, roofs aren't one flat colour. Ask the user "does this look like the place?" next to a public
+photo of the same street.
+
+## 3. Skyline erect / peel
+
+**What it is.** Buildings rise out of the ground in a ring as the reader arrives at a beat (and sink again when
+scrolling the other way). Computed in scroll space (`story/skyline.ts`), so it works in either reading direction.
+
+**Configure.** `AreaLook.erect = { beat, from: [x, z], keep, portion, growth }`: the wave runs while the reader
+travels INTO `beat`; buildings within `keep` units of `from` are always complete.
+
+**Lessons.** Don't use it on the opening place: before the arrival span the outer buildings are flat footprints,
+so the very first frame looks half built. Use it on a place reached by a globe dive, with `from` at the dive
+target and `keep` covering what the dive lands on.
+
+**Verify.** `npm run shots -- --ps <p during the travel>`: the centre is complete, outer blocks are partly risen;
+the hold frame is fully built.
+
+## 4. Castings and moving life
+
+**What it is.** Small detail is what makes tilt-shift read as a miniature. `AreaScene` places, from the OSM data:
+clump trees (three variants, foliage greens), standing / sitting / photographing figures in parks and squares,
+pedestrians walking footways, and die-cast cars (sedan, SUV, hatch, taxi, van) driving both directions on wide
+roads, all instanced, the movers animated on the GPU (`propMaterial` `moving`: aA → aB at a speed per instance).
+
+**Configure.** Nothing for the default. Density caps are in `movers(area, seed, caps)`; scale constants are in
+`AreaScene` (people 2x real, cars 1.4x).
+
+**Lessons.**
+- **Castings are painted per instance.** Tree crowns and figure clothes are grey in the geometry (`aTint = 1`) and
+  take the instance colour. Forget the colour and everything renders white.
+- **Scale people up.** Real-size people vanish in the blur; HO model railways use ~2x for the same reason.
+- **Movers leave their bounding box.** Turn frustum culling off for moving instanced meshes or they pop.
+
+**Verify.** A street beat at full resolution: trees are green and varied, cars sit in lanes (not on buildings),
+people are visible as people. For motion, `scripts/qa/clip.mjs` and watch that nothing pops or slides sideways.
+
+## 5. Multi-stop journeys and globe hops
+
+**What it is.** The journey is a list of beats; consecutive beats in the same locale fly within the place; a beat
+with `locale: "globe"` and `globeMoment: true` between two places lifts the camera off, shows the desk globe (the
+ball turns from the last place's anchor to the next one), and dives into the next place. Life moments (vacation
+pins, work-trip arcs) play on the globe during that hold.
+
+**Configure.**
+- `journey.config.ts`: `PLACES` (lat, lng per place), `locales` (id → anchor), `blocks`, `BEATS` (in present → past
+  order), `moments`, `loading.order` (later places in the order they're reached).
+- `beats.ts`: a camera per beat. Locale beats use local coordinates (1 unit = 10 m, origin = the area's anchor);
+  globe beats use `g(x, y, z)` (globe radii around the globe centre). Copy the example's globe beat and the dive
+  (`via` points from high above the origin down to the first key).
+- `Scenes.tsx`: one `<LocaleGate id>` per locale; later ones mount with `stage >= n` (n = position in
+  `loading.order`, 1-based).
+
+**Lessons.**
+- **Geography is canonical.** Anchor every locale at the real lat/lng the area was built around (the build script
+  prints it); the globe turns to it.
+- **Leave the place straight up, arrive straight down.** The hand-over happens over the pole; sideways moves at
+  altitude read as camera jumps.
+- **One gaze direction per hold.** Keys that look back and forth feel seasick; the example test checks it
+  (`cameraFeel`).
+- **Hold lengths:** street beats ~1.0, aerials ~1.0, globe ~1.1 (the moments need time), travel 1.2–1.4.
+- **Dive orientation.** The example's dive arrives facing north. A first key facing south needs the dive mirrored,
+  or the hold reverses its gaze (the pack test fails and names the beat). Small overshoots after the dive count as
+  reversals too.
+- **Climb-out from the right side.** Start the climb-out `via` points on the side where the previous beat's camera
+  ends; copied vias that start on the other side swoop back low across the towers.
+- **The ball spins during a globe hold.** Its midpoint frame is often open ocean on a long hop; that's motion,
+  judge the hand-over frames. Trips far north or south hide behind the rim with a low camera: raise the hold
+  camera (`g(0.15, 2.75, 1.2)` shows from Iceland to South Africa).
+
+**Verify.** `npm run shots` (all beats): each globe frame shows the right country under the camera; each dive lands
+on the place (not open sea). Scroll the whole thing in a browser once, start to end, and once backwards.
+
+## 6. Photo spots (vacations on the globe)
+
+**What it is.** Each trip lights its country on the desk globe; hovering glows it, a click opens a lightbox with
+the trip's photos (thumbnails first, sharp images as they decode, keyboard and swipe navigation). A credit line
+under each photo shows its author and licence, linked to the source.
+
+**Configure.**
+1. Put the photos in a folder **outside `public/`**. Personal photos with GPS EXIF need nothing else; for photos
+   without GPS / date (stock, CC0, scans), add `photos.json` in the same folder:
+   ```json
+   { "lisbon-tram.jpg": { "lat": 38.71, "lng": -9.14, "date": "2023-05-02", "credit": "Jane Doe, CC0, Wikimedia Commons", "href": "https://commons.wikimedia.org/wiki/File:..." } }
+   ```
+2. `node scripts/photos/vacation.mjs <folder> --out public/data/<pack>`: writes `vacations.json` and 720 px /
+   200 px WebP derivatives with all metadata stripped (verified per file), stops rounded to 0.05° (~5 km).
+3. `JourneyConfig.trips: "data/<pack>/vacations.json"`.
+
+**Lessons.**
+- **Privacy first.** Never ship originals; the script re-encodes from pixels and fails if any EXIF / XMP survives.
+  Coordinates are rounded so no hotel or home position ships. Labels are country level, never a city.
+- **One card per country.** Trips to the same country merge into one lit area labelled with every year.
+- **Credit every photo you didn't take**, even CC0 (courtesy, and it shows provenance). CC-BY requires it.
+- **3–6 photos per trip**; landscape and portrait mixed is fine (the lightbox fits each).
+
+**Verify.** On the globe beat, the trip countries glow; click one: the lightbox opens, arrows / swipe work, the
+credit reads and links out. Check the manifest has no fine coordinates: `grep -o '"stops":[^]]*]' <manifest>`.
+
+## 7. OSM areas (one command per place)
+
+See BUILD_A_PLACE §5 ("The fast path"). New fields this round: per-building facade class, roof colour and pitched
+roof; `--surround <x>` for the surround box (default 6). Cache: `.osm-cache/<name>` (delete it to refetch; the
+script refuses a cache fetched for a different bbox). Keep areas to roughly 1–2 km across; ~2,000 buildings is a
+comfortable size for one place.
+
+**Lessons.**
+- **Big water relations are skipped** (150+ members: whole harbours, bays, big lakes), because fetching them can
+  hang Overpass. Sea is rebuilt from the coastline, but a harbour inside the heads has no coastline: the script
+  warns `big water relation <id> ... NOT drawn`; re-run with `--water-relation <id>`. (Sydney's Circular Quay was
+  dry land until this flag.)
+- **Overpass is shared and sometimes down.** Run one place at a time; four mirrors are tried; `OVERPASS_URL`
+  points at any other instance.
+- **No terrain.** Areas are flat: a castle rock or a ridge town loses its relief. Pick framings that don't depend on
+  the hill, or hand-build the landform (BUILD_A_PLACE "Building it up by hand").
+- **Default heights flatten landmarks.** A landmark with no `height` / `building:levels` tag comes out as a low box
+  (an opera house, a cathedral). The height report shows how many defaulted; hand-build the one the shot is about.

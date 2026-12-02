@@ -1,7 +1,7 @@
 /** OSM area pipeline: packing helpers (areaPack.ts, shared with scripts/osm/build-area.mjs) and geometry. */
 import { describe, expect, it } from "vitest";
 import { Vector3 } from "three";
-import { buildingHeight, clipPolygon, clipPolyline, metres, openRing, roadWidth, seaFromCoast, signedArea, stitchRings, type AreaData } from "./areaPack";
+import { buildingHeight, clipPolygon, clipPolyline, metres, openRing, roadWidth, seaFromCoast, seaFromCoasts, signedArea, stitchRings, type AreaData } from "./areaPack";
 import { buildingGeometry, inRing, polygonGeometry, ribbonGeometry, scatter } from "./areaGeometry";
 
 describe("areaPack", () => {
@@ -25,6 +25,15 @@ describe("areaPack", () => {
     expect(Math.abs(signedArea(sea))).toBeCloseTo(50, 6);
     expect(sea.every(([, z]) => z >= 5)).toBe(true); // the southern half (+z = south)
     expect(seaFromCoast([[2, 2], [8, 8]], 0, 0, 10, 10)).toBeNull(); // doesn't reach the edge
+  });
+  it("joins coastline on both banks of an estuary into one water body", () => {
+    // north bank west -> east at z = 3, south bank east -> west at z = 7 (water on the right of each = between them)
+    const rings = seaFromCoasts([[[0, 3], [10, 3]], [[10, 7], [0, 7]]], 0, 0, 10, 10);
+    expect(rings).toHaveLength(1);
+    expect(Math.abs(signedArea(rings[0]))).toBeCloseTo(40, 6);
+    expect(rings[0].every(([, z]) => z >= 3 && z <= 7)).toBe(true);
+    // one piece alone behaves like seaFromCoast
+    expect(Math.abs(signedArea(seaFromCoasts([[[0, 5], [10, 5]]], 0, 0, 10, 10)[0]))).toBeCloseTo(50, 6);
   });
   it("heights: tag > levels > per-type default; lengths and road widths", () => {
     expect(buildingHeight({ building: "yes", height: "21 m" })).toMatchObject({ h: 21, src: "tag" });

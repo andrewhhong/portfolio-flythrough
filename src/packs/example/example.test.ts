@@ -27,4 +27,16 @@ describe("example journey pack", () => {
     expect(PACK.config.contact.href).toMatch(/^https:\/\/example\.com\//);
     expect(text).not.toMatch(/linkedin|@[a-z0-9-]+\.[a-z]{2,}/i);
   });
+  it("keeps the approved copy: captions are roles and dates only, no place names on screen", () => {
+    const caps = Object.fromEntries(PACK.config.beats.filter((b) => b.caption).map((b) => [b.id, b.caption]));
+    expect(caps).toEqual({
+      "harbor-street": { tier: "landing", title: "Software Engineer, Example Co.", lines: ["2024 – Present"] },
+      "quay-street": { tier: "landing", kicker: "Before that", title: "Developer, Example Labs", lines: ["2021 – 2024"] },
+      "oldtown-street": { tier: "landing", kicker: "Studies", title: "Example University", lines: ["2017 – 2021"] },
+    });
+    // the real places behind the scenes never appear in anything the page shows
+    const shown = JSON.stringify([PACK.config.beats, PACK.config.info, PACK.config.moments, PACK.config.blocks, PACK.config.person]);
+    expect(shown).not.toMatch(/lisbon|lisboa|com[eé]rcio|sodr[eé]|sydney|opera house|circular quay|edinburgh|castle|old college|berlin/i);
+    expect(PACK.config.contact).toEqual({ label: "Website", text: "example.com/alex", href: "https://example.com/alex" });
+  });
 });

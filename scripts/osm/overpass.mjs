@@ -4,7 +4,14 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 
 export const UA = "portfolio-flythrough-osm/0.1";
-const MIRRORS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
+// OVERPASS_URL=<interpreter url> tries that server first (any public Overpass instance; comma-separate several)
+const MIRRORS = [
+  ...(process.env.OVERPASS_URL ?? "").split(",").filter(Boolean),
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+];
 
 /** Overpass QL per layer for bbox "s,w,n,e". `out body geom` keeps multipolygon members (`out tags` drops them). */
 export const LAYERS = {
@@ -16,6 +23,8 @@ export const LAYERS = {
   water: (B) => `[out:json][timeout:120];(way["natural"="water"](${B});relation["natural"="water"](${B})(if:count_members()<150);way["waterway"="riverbank"](${B});relation["waterway"="riverbank"](${B})(if:count_members()<150););out body geom;`,
   coastline: (B) => `[out:json][timeout:60];way["natural"="coastline"](${B});out body geom;`,
   trees: (B) => `[out:json][timeout:60];node["natural"="tree"](${B});out skel;`,
+  // ids + names only: the big water relations the water layer skips (build-area warns about them)
+  bigwater: (B) => `[out:json][timeout:60];(relation["natural"="water"](${B})(if:count_members()>=150);relation["waterway"="riverbank"](${B})(if:count_members()>=150););out tags;`,
   rail: (B) => `[out:json][timeout:60];way["railway"~"^(rail|light_rail|tram)$"](${B});out body geom;`,
 };
 
@@ -33,7 +42,7 @@ async function overpass(q) {
 }
 
 /** Fetch (or read from cache) the given layers for bbox [s, w, n, e]. Returns { layer: elements[] }. */
-export async function fetchLayers(name, bbox, layers = Object.keys(LAYERS), { log = console.log, optional = ["trees", "rail"] } = {}) {
+export async function fetchLayers(name, bbox, layers = Object.keys(LAYERS), { log = console.log, optional = ["trees", "rail", "bigwater"] } = {}) {
   const B = bbox.join(","), dir = `.osm-cache/${name}`;
   await mkdir(dir, { recursive: true });
   const meta = `${dir}/bbox.json`;
@@ -42,6 +51,15 @@ export async function fetchLayers(name, bbox, layers = Object.keys(LAYERS), { lo
   await writeFile(meta, JSON.stringify(bbox));
   const out = {};
   for (const layer of layers) {
+    if (layer.startsWith("relation:")) {
+      // one OSM relation by id (a big harbour / bay / lake the water layer's member cap skips)
+      const id = +layer.slice(9), file = `${dir}/relation-${id}.json`;
+      let text = await readFile(file, "utf8").catch(() => null);
+      if (text) log(`relation ${id}: cached (${file})`);
+      else (text = await overpass(`[out:json][timeout:180];relation(${id});out body geom;`)), await writeFile(file, text), log(`relation ${id}: fetched -> ${file}`);
+      out[layer] = JSON.parse(text).elements ?? [];
+      continue;
+    }
     if (!LAYERS[layer]) throw new Error(`unknown layer "${layer}" (have: ${Object.keys(LAYERS).join(", ")})`);
     const file = `${dir}/${layer}.json`;
     let text;

@@ -9,6 +9,11 @@ loops we went through.
 
 ---
 
+
+> **Shortcuts.** [FEATURES.md](FEATURES.md) lists every feature (audit table) with its settings, tuning lessons and
+> visual check. [ONE_SHOT.md](ONE_SHOT.md) is a single prompt + checklist to hand a coding agent with your places
+> and photos.
+
 ## 0. How the code is laid out
 
 | Layer | Where | What it is |
@@ -149,8 +154,10 @@ What the script does:
   - buildings (height from `height`, else `building:levels` × 3.2 m, else a per-type default);
   - streets and footways at real widths;
   - parks and water;
-  - sea or estuary rebuilt from the coastline, since giant water relations are skipped.
-- **Attribution:** writes a line into `public/data/ATTRIBUTION.txt` ("© OpenStreetMap contributors, ODbL 1.0"). The area file is a derived database, so keep the command that made it.
+  - sea or estuary rebuilt from the coastline, since giant water relations are skipped;
+  - per building: facade class, roof colour, pitched roof (from OSM tags);
+  - a low-detail surround (water and coastline sea) in a box `--surround` x the tile (default 6).
+- **Attribution:** writes a line into `<--out>/ATTRIBUTION.txt` (default `public/data/ATTRIBUTION.txt`) ("© OpenStreetMap contributors, ODbL 1.0"). The area file is a derived database, so keep the command that made it.
 - **Report:** prints the anchor and the height statistics (tagged / from levels / default), your first accuracy check.
 
 Then set the locale's `anchor` in `journey.config.ts` to the printed anchor, and draw it:
@@ -161,7 +168,11 @@ Then set the locale's `anchor` in `journey.config.ts` to the printed anchor, and
 </LocaleGate>
 ```
 
-**`look`** sets the facade texture, wall / roof tones, ground, grass and water colours, and the seed. Keep the object at module level: a new object per render rebuilds the area.
+**`look`** (`AreaLook`) sets the skins (the engine's facade shader by default), masonry families, wall / roof
+tones, ground, grass, surround and water colours, the edge feather, an optional skyline erect wave, and the seed.
+Keep the object at module level: a new object per render rebuilds the area. `AreaScene` also feathers the tile
+edge into a land / sea surround, fades the ground with altitude for globe hops, and places trees, people and
+moving cars from the data: see [FEATURES.md](FEATURES.md) §1–4 for each piece, its settings and its visual check.
 
 The example's harbor is built exactly this way (`public/data/example/harbor-area.json`).
 
@@ -263,7 +274,7 @@ You cannot review a 3D scene from code. Every change gets pictures.
   - `?globe=arcs|pins|sketch|particles` switches the globe look;
   - `?fallback=1` forces the video path;
   - `?at=<anchor>` deep-links to a beat.
-- `npm run shots -- --url http://127.0.0.1:5173` captures every beat's hold midpoint plus a mid-travel frame into `shots/`. It waits for the page's own "everything loaded" hook. Useful flags:
+- `npm run shots -- --url http://127.0.0.1:5173 --debug 0` (without `--debug 0` the frames carry the debug HUD) captures every beat's hold midpoint plus a mid-travel frame into `shots/`. It waits for the page's own "everything loaded" hook. Useful flags:
   - `--only <beat ids>` for a few beats;
   - `--ps 0.1,0.25` for explicit progress values;
   - `--dir forward` for the other reading direction;

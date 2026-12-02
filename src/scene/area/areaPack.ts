@@ -21,15 +21,47 @@ export type AreaData = {
   attribution: string;
   /** Height sources: tagged height, levels, or a per-type default (the accuracy audit's B vs C). */
   stats: { buildings: number; heightTagged: number; heightFromLevels: number; heightDefault: number; roads: number; parks: number; water: number; trees: number };
-  /** h = top height, mh = base height (building parts / overhangs; usually 0), both in units. */
-  buildings: { r: number[]; h: number; mh?: number; k?: string }[];
+  /**
+   * h = top height, mh = base height (building parts / overhangs; usually 0), both in units. Optional: k = OSM
+   * building type, m = facade material class (MAT in scene/city/massingData.ts: 1 glass, 2 brick, 3 stone,
+   * 4 concrete, 5 metal), rc = tagged roof colour (#rrggbb), g = pitched (gabled) roof.
+   */
+  buildings: { r: number[]; h: number; mh?: number; k?: string; m?: number; rc?: string; g?: 1 }[];
   /** p = polyline, w = width (units), k = kind (road | foot | rail). */
   roads: { p: number[]; w: number; k: "road" | "foot" | "rail" }[];
   parks: { r: number[]; k: string }[];
   water: { r: number[] }[];
   /** Flat [x0, z0, x1, z1, ...]. */
   trees: number[];
+  /** Low-detail water around the tile (a box `outerHalf` units across each way): the sea / rivers past the edge. */
+  surroundWater?: { r: number[] }[];
+  outerHalf?: [number, number];
 };
+
+/** OSM facade material class (MAT in scene/city/massingData.ts) from `building:material` or the building type. */
+export function facadeClass(tags: Record<string, string>, heightM: number): number {
+  const m = String(tags["building:material"] || tags["building:facade:material"] || "").toLowerCase();
+  if (/glass/.test(m)) return 1;
+  if (/brick/.test(m)) return 2;
+  if (/stone|sandstone|limestone|granite|marble/.test(m)) return 3;
+  if (/concrete|plaster|render|stucco|cement/.test(m)) return 4;
+  if (/metal|steel|aluminium|aluminum/.test(m)) return 5;
+  const t = tags.building;
+  if ((t === "office" || t === "commercial" || t === "hotel") && heightM >= 40) return 1;
+  if (/^(church|cathedral|chapel|civic|public|government|university|museum|castle|palace)$/.test(t)) return 3;
+  if (/^(industrial|warehouse|hangar)$/.test(t)) return 5;
+  return 0; // untagged: the city shader picks a per-building family
+}
+
+/** A tagged colour ("red", "#a0522d", "terracotta") -> #rrggbb, or undefined. */
+const NAMED: Record<string, string> = { red: "#a4483a", brown: "#7b5a45", grey: "#7a7774", gray: "#7a7774", black: "#3a3a3a", white: "#d9d6cf", green: "#5f7556", blue: "#56677a", orange: "#b5643f", terracotta: "#b0603f", darkgrey: "#5a5856", lightgrey: "#a9a6a0", beige: "#c9b79a", silver: "#a7a9ab" };
+export function colourHex(v: string | undefined): string | undefined {
+  if (!v) return undefined;
+  const s = v.trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(s)) return s;
+  if (/^#[0-9a-f]{3}$/.test(s)) return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  return NAMED[s.replace(/[\s_-]/g, "")];
+}
 
 export const ODBL = "© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)";
 
@@ -116,6 +148,62 @@ export function seaFromCoast(piece: XZ[], x0: number, z0: number, x1: number, z1
   const end = b <= a ? a : a + 4; // walk forward from b to a (mod 4)
   for (let k = Math.floor(b) + 1; k <= Math.floor(end - 1e-9); k++) ring.push(corners[(k - 1) % 4]);
   return openRing(ring);
+}
+
+/**
+ * Sea polygons from ALL coastline pieces crossing the box (OSM: land left, water right). Each piece's end is joined,
+ * clockwise along the box edge, to the next piece's start, until the ring closes, so an estuary with coastline on both
+ * banks becomes one water body (seaFromCoast closes each piece alone, which only works for one piece).
+ * Pieces that don't touch the edge (closed islands) are ignored.
+ */
+export function seaFromCoasts(pieces: XZ[][], x0: number, z0: number, x1: number, z1: number): Ring[] {
+  const w = x1 - x0, h = z1 - z0, eps = 1e-6 * Math.max(w, h);
+  const per = ([x, z]: XZ): number | null =>
+    Math.abs(z - z0) < eps ? (x - x0) / w : Math.abs(x - x1) < eps ? 1 + (z - z0) / h : Math.abs(z - z1) < eps ? 2 + (x1 - x) / w : Math.abs(x - x0) < eps ? 3 + (z1 - z) / h : null;
+  const corners: XZ[] = [[x1, z0], [x1, z1], [x0, z1], [x0, z0]];
+  // join pieces end -> start that meet inside the box (OSM coastline is split into many ways; a stitcher can leave
+  // chains broken around tiny closed loops), dropping closed loops (islets drawn as ground)
+  const near = (p: XZ, q: XZ) => Math.abs(p[0] - q[0]) < eps * 10 && Math.abs(p[1] - q[1]) < eps * 10;
+  let list = pieces.filter((p) => p.length >= 2 && !near(p[0], p[p.length - 1]));
+  for (let joined = true; joined; ) {
+    joined = false;
+    for (let i = 0; i < list.length && !joined; i++) {
+      if (per(list[i][list[i].length - 1]) != null) continue;
+      const j = list.findIndex((q, k) => k !== i && near(q[0], list[i][list[i].length - 1]));
+      if (j >= 0) {
+        list[i] = [...list[i], ...list[j].slice(1)];
+        list = list.filter((_, k) => k !== j);
+        joined = true;
+      }
+    }
+  }
+  const ps = list.map((p) => ({ p, a: per(p[0]), b: per(p[p.length - 1]) })).filter((q) => q.a != null && q.b != null) as { p: XZ[]; a: number; b: number }[];
+  const used = new Set<number>(), rings: Ring[] = [];
+  for (let s = 0; s < ps.length; s++) {
+    if (used.has(s)) continue;
+    const ring: XZ[] = [];
+    let i = s;
+    for (let guard = 0; guard <= ps.length; guard++) {
+      used.add(i);
+      ring.push(...ps[i].p);
+      const b = ps[i].b;
+      // the next start clockwise from b (forward distance mod 4; the starting piece closes the ring)
+      let best = -1, bd = Infinity;
+      for (let j = 0; j < ps.length; j++) {
+        if (used.has(j) && j !== s) continue;
+        const d = (((ps[j].a - b) % 4) + 4) % 4;
+        if (d < bd) (bd = d), (best = j);
+      }
+      if (best < 0) break;
+      const end = b + bd;
+      for (let k = Math.floor(b) + 1; k <= Math.floor(end - 1e-9); k++) ring.push(corners[(k - 1) % 4]);
+      if (best === s) break;
+      i = best;
+    }
+    const r = openRing(ring);
+    if (r.length >= 3) rings.push(r);
+  }
+  return rings;
 }
 
 /** Liang–Barsky: clip a polyline to the box; returns the pieces that lie inside (each >= 2 points). */

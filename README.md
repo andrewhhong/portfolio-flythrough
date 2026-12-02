@@ -1,12 +1,13 @@
 # portfolio-flythrough
 
-**[Live demo →](https://andrewhhong.github.io/portfolio-flythrough/)** (the example journey of a fictional "Alex Example": a real
-waterfront built from OpenStreetMap, a globe hop, a procedural campus; scroll to fly)
+**[Live demo →](https://andrewhhong.github.io/portfolio-flythrough/)** (the example journey of a fictional "Alex Example":
+three real places built from OpenStreetMap, two globe hops and CC0 photo spots; scroll to fly). It was built in one
+pass by a coding agent from [docs/open-source/ONE_SHOT.md](docs/open-source/ONE_SHOT.md), in 36 minutes.
 
 [![30-second fly-through of the example journey](docs/media/alex-flythrough.gif)](docs/media/alex-flythrough.mp4)
 
-<sub>Looping preview (8 fps); [full-quality MP4, 30 s](docs/media/alex-flythrough.mp4). On phones the demo shows the static
-story (no prerendered video is published); open it on a desktop browser with WebGL for the flight.</sub>
+<sub>Looping preview; [full-quality MP4](docs/media/alex-flythrough.mp4). On phones the demo shows the static story (no
+prerendered video is published); open it on a desktop browser with WebGL for the flight.</sub>
 
 A scroll-driven 3D fly-through of the places in a life: photoreal **tilt-shift miniature** scenes (each one a real
 place, built from open data) joined by hops across a desk globe, with captions for each chapter. React Three Fiber,
@@ -44,6 +45,9 @@ npm run shots        # screenshot every beat of a running dev/preview server int
 The full guide, with data sources and their licenses, the miniature look, an accuracy checklist, a performance
 budget and lessons learned from building the original site: **[docs/open-source/BUILD_A_PLACE.md](docs/open-source/BUILD_A_PLACE.md)**.
 Driving a coding agent through it: **[docs/open-source/AGENT_GUIDE.md](docs/open-source/AGENT_GUIDE.md)**.
+Every feature, its settings and its visual check (with the audit against the original site):
+**[docs/open-source/FEATURES.md](docs/open-source/FEATURES.md)**. Hand a coding agent your places and photos with
+**[docs/open-source/ONE_SHOT.md](docs/open-source/ONE_SHOT.md)**: one prompt, one checklist, one pass.
 
 ## Phones and reduced motion
 

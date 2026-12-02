@@ -1,0 +1,125 @@
+/**
+ * Photoreal-ish lake water: low-roughness PBR surface that reflects the HDRI,
+ * with gently animated multi-octave wave normals (world space, shared time
+ * uniform) so the tilt-shift has glints to bokeh. Cheap: no reflection pass.
+ */
+import { Color, MeshStandardMaterial, Vector2, Vector4, type Texture } from "three";
+import { cityUniforms } from "./city/cityMaterial";
+
+/**
+ * `lake`: a water body coloured by depth (src/scene/lake.ts: Lake Michigan): `shallow` over the near-shore
+ * shelf, deepening to `deep` between shelf[0] and shelf[1] metres from the shore. The distance is read from a
+ * shore-field texture over a world square (`LakeUniforms`, filled in once it has loaded); without one, or
+ * outside its square, the water is `deep`.
+ */
+export type LakeParams = { readonly deep: string; readonly shallow: string; readonly shelf: readonly [number, number]; readonly mPerLevel: number };
+export type LakeUniforms = { uShore: { value: Texture | null }; uShoreRect: { value: Vector4 }; uShoreOn: { value: number } };
+
+/**
+ * `fade`: optional GLSL float expression in world xz (`vWxz`) multiplied into alpha: rivers that must
+ * dissolve where their frame's ground does (the compressed the far city / the hometown frames, Nov 26).
+ * Makes the material transparent: draw it after the feathered ground (renderOrder > FEATHER_ORDER).
+ */
+export function waterMaterial(o: { color?: string; scale?: number; strength?: number; offset?: number; fade?: string; lake?: LakeParams; roughness?: number } = {}) {
+  const m = new MeshStandardMaterial({
+    color: new Color(o.color ?? "#2d5366"),
+    roughness: o.roughness ?? 0.06, // far / surround water: ~0.3 (mirror glints blur into bokeh blobs under the tilt-shift)
+    metalness: 0.15,
+    polygonOffset: !!o.offset,
+    polygonOffsetFactor: -(o.offset ?? 0),
+    polygonOffsetUnits: -(o.offset ?? 0),
+    transparent: !!o.fade,
+  });
+  const lake = o.lake;
+  const lu = {
+    uShore: { value: null as Texture | null },
+    uShoreRect: { value: new Vector4(0, 0, 1, 1) },
+    uShoreOn: { value: 0 },
+    uDeep: { value: new Color(lake?.deep ?? "#000000") },
+    uShallow: { value: new Color(lake?.shallow ?? "#000000") },
+    uShelf: { value: new Vector2(lake?.shelf[0] ?? 0, lake?.shelf[1] ?? 1) },
+  };
+  if (lake) m.userData.lake = lu satisfies LakeUniforms;
+  const scale = (o.scale ?? 1.6).toFixed(3);
+  const strength = (o.strength ?? 0.22).toFixed(3);
+  m.onBeforeCompile = (s) => {
+    s.uniforms.uTime = cityUniforms.uTime;
+    if (lake) Object.assign(s.uniforms, lu);
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vWxz;")
+      .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvWxz = (modelMatrix * vec4(transformed, 1.0)).xz;");
+    s.fragmentShader = s.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        uniform float uTime; varying vec2 vWxz;${lake ? `
+        uniform sampler2D uShore; uniform vec4 uShoreRect; uniform float uShoreOn;
+        uniform vec3 uDeep; uniform vec3 uShallow; uniform vec2 uShelf;
+        // metres from the shore (eased out to open lake over the field square's outer 6 %)
+        float shoreDist(vec2 p) {
+          if (uShoreOn < 0.5) return 1.0e4;
+          vec2 uv = (p - uShoreRect.xy) / uShoreRect.zw;
+          float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+          if (edge <= 0.0) return 1.0e4;
+          float d = texture2D(uShore, uv).r * ${(255 * lake.mPerLevel).toFixed(1)};
+          return mix(1.0e4, d, smoothstep(0.0, 0.06, edge));
+        }` : ""}
+        // octaves fade out by screen-space footprint (fw) so distant water doesn't alias into blocks
+        // Gradient value noise, rotated + scaled per octave and drifting in different directions.
+        // (Was a sum of cosines: even rotated / detuned, its crests interfered into a grid of
+        // rectangular blobs that swam with the camera — the "blocky" harbor, glitch pass Nov 25.)
+        float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        vec2 wNoiseGrad(vec2 x) {
+          vec2 i = floor(x), f = fract(x);
+          vec2 u = f * f * (3.0 - 2.0 * f), du = 6.0 * f * (1.0 - f);
+          float a = wHash(i), b = wHash(i + vec2(1.0, 0.0)), c = wHash(i + vec2(0.0, 1.0)), d = wHash(i + vec2(1.0, 1.0));
+          return du * (vec2(b - a, c - a) + (a - b - c + d) * u.yx);
+        }
+        vec2 waveGrad(vec2 p, float t, float fw) {
+          vec2 g = vec2(0.0);
+          mat2 R = mat2(0.80, 0.60, -0.60, 0.80);
+          vec2 q = p * 0.9;
+          float amp = 0.55, fr = 1.0;
+          for (int k = 0; k < 4; k++) {
+            vec2 drift = vec2(cos(float(k) * 2.1), sin(float(k) * 2.1)) * t * (0.35 + 0.18 * float(k));
+            vec2 gk = wNoiseGrad(q + drift);
+            // back to p-space directions (q = R^k p · s): rotate the gradient back by the octave's R
+            mat2 Rk = mat2(1.0);
+            for (int j = 0; j < 4; j++) if (j < k) Rk = Rk * R;
+            g += (transpose(Rk) * gk) * amp * (1.0 - smoothstep(0.6, 2.4, fw * fr * 1.3));
+            q = R * q * 1.93 + 17.3;
+            amp *= 0.55; fr *= 1.93;
+          }
+          return g;
+        }`,
+      )
+      .replace(
+        "#include <normal_fragment_maps>",
+        `#include <normal_fragment_maps>
+        {
+          vec2 wp = vWxz * ${scale};
+          float fw = length(fwidth(wp));
+          // from altitude: calmer normals (no sun-glint sprinkle), see roughness below
+          float farW = smoothstep(120.0, 420.0, length(vViewPosition));
+          vec2 gr = waveGrad(wp, uTime, fw) * ${strength} * (1.0 - 0.85 * farW);
+          vec3 nW = normalize(vec3(-gr.x, 1.0, -gr.y));
+          normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
+        }`,
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.28, smoothstep(120.0, 420.0, length(vViewPosition)));`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        ${lake ? `// Lake Michigan (lake.ts): turquoise over the sandy near-shore shelf, blue-green offshore
+        diffuseColor.rgb = mix(uShallow, uDeep, smoothstep(uShelf.x, uShelf.y, shoreDist(vWxz)));
+        diffuseColor.rgb *= 0.92 + 0.08 * sin(vWxz.x * 0.05 + vWxz.y * 0.03);` : `// deeper water further out reads darker; shallows a touch greener
+        diffuseColor.rgb *= 0.85 + 0.15 * sin(vWxz.x * 0.05 + vWxz.y * 0.03);`}${o.fade ? `\n        diffuseColor.a *= clamp(${o.fade}, 0.0, 1.0);` : ""}`,
+      );
+  };
+  m.customProgramCacheKey = () => `water3-${scale}-${strength}-${o.fade ?? ""}-${lake ? lake.mPerLevel : 0}`;
+  return m;
+}

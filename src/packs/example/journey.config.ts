@@ -1,6 +1,7 @@
 /**
- * EXAMPLE journey (template): a fictional person, "Alex Example", with two procedural locales and one globe
- * hop. Everything here is fake and safe to publish. Copy this folder to src/packs/<you>/, replace the data,
+ * EXAMPLE journey (template): a fictional person, "Alex Example", flying through three real places built from
+ * OpenStreetMap (scripts/osm/build-area.mjs -> public/data/example/<id>-area.json) with globe hops between them.
+ * Everything personal here is fake and safe to publish. Copy this folder to src/packs/<you>/, replace the data,
  * then point src/pack/active.ts (+ scenes.tsx, builds.ts) at it. See docs/open-source/BUILD_A_PLACE.md.
  *
  * Content rules worth keeping (lessons from the original project): captions carry ROLES only (who / what),
@@ -11,16 +12,15 @@ import type { InfoContact, InfoItem } from "../../story/info";
 import type { LifeMoment } from "../../story/moments";
 import type { LatLng } from "../../story/project";
 
-/** Real-world anchors (lat, lng). The scenes are procedural, so any coordinates work; the globe turns to these. */
+/** Real-world anchors (lat, lng) = the anchors build-area.mjs printed (each area's bbox centre); the globe turns to these. */
 export const PLACES = {
-  harbor: [38.7075, -9.1364], // "Example Harbor": a waterfront grid (procedural)
-  campus: [59.3293, 18.0686], // "Example Campus": a quad of low brick halls (procedural)
+  harbor: [38.7075, -9.1364],
+  quay: [-33.861, 151.211],
+  oldtown: [55.95, -3.193],
 } as const satisfies Record<string, LatLng>;
 
 const MOMENTS: LifeMoment[] = [
-  { id: "trip-north", place: "A northern trip", latlng: [64.9, -18.6], type: "vacation" },
-  { id: "trip-south", place: "A southern trip", latlng: [-33.9, 18.4], type: "vacation", labelOffset: [-4, 4] },
-  { id: "conference", place: "Conference city", latlng: [52.52, 13.4], type: "worktrip", toPlace: "Example Harbor", toLatlng: PLACES.harbor, repetitions: 6, caption: "Example Co. offsites" },
+  { id: "conference", place: "Conference city", latlng: [52.52, 13.4], type: "worktrip", toPlace: "harbor", toLatlng: PLACES.harbor, repetitions: 6, caption: "Example Co. offsites" },
 ];
 
 export const CONTACT: InfoContact = { label: "Website", text: "example.com/alex", href: "https://example.com/alex" };
@@ -29,7 +29,7 @@ const INFO: InfoItem[] = [
   {
     kind: "card",
     id: "hello",
-    beat: "campus-sunset",
+    beat: "oldtown-sunset",
     at: [0.3, 1],
     kicker: "Thanks for visiting",
     title: "Say hello",
@@ -42,9 +42,12 @@ const INFO: InfoItem[] = [
 const BEATS: BeatScript[] = [
   { id: "harbor-street", block: "harbor", locale: "harbor", travel: 0, hold: 1.0, caption: { tier: "landing", title: "Software Engineer, Example Co.", lines: ["2024 – Present"] } },
   { id: "harbor-aerial", block: "harbor", locale: "harbor", travel: 1.2, hold: 1.0 },
-  { id: "globe-harbor-campus", block: "globe", locale: "globe", travel: 1.3, hold: 1.1, globeMoment: true },
-  { id: "campus-quad", block: "campus", locale: "campus", travel: 1.4, hold: 1.2, caption: { tier: "landing", kicker: "Studies", title: "Example University" } },
-  { id: "campus-sunset", block: "campus", locale: "campus", travel: 0.8, hold: 1.2 },
+  { id: "globe-harbor-quay", block: "globe", locale: "globe", travel: 1.3, hold: 1.1, globeMoment: true },
+  { id: "quay-street", block: "quay", locale: "quay", travel: 1.4, hold: 1.0, caption: { tier: "landing", kicker: "Before that", title: "Developer, Example Labs", lines: ["2021 – 2024"] } },
+  { id: "quay-aerial", block: "quay", locale: "quay", travel: 1.2, hold: 1.0 },
+  { id: "globe-quay-oldtown", block: "globe", locale: "globe", travel: 1.3, hold: 1.1, globeMoment: true },
+  { id: "oldtown-street", block: "oldtown", locale: "oldtown", travel: 1.4, hold: 1.1, caption: { tier: "landing", kicker: "Studies", title: "Example University", lines: ["2017 – 2021"] } },
+  { id: "oldtown-sunset", block: "oldtown", locale: "oldtown", travel: 1.0, hold: 1.2 },
 ];
 
 export const JOURNEY = {
@@ -58,16 +61,18 @@ export const JOURNEY = {
   },
   places: PLACES,
   locales: {
-    harbor: { anchor: PLACES.harbor, label: "Example Harbor (procedural)" },
-    campus: { anchor: PLACES.campus, label: "Example Campus (procedural)" },
+    harbor: { anchor: PLACES.harbor, label: "harbor (OSM area)" },
+    quay: { anchor: PLACES.quay, label: "quay (OSM area)" },
+    oldtown: { anchor: PLACES.oldtown, label: "oldtown (OSM area)" },
   },
-  blocks: { harbor: "Example Harbor", globe: "Globe", campus: "Example Campus" },
+  blocks: { harbor: "Harbor", globe: "Globe", quay: "Quay", oldtown: "Old town" },
   beats: BEATS,
   moments: MOMENTS,
   info: INFO,
   contact: CONTACT,
+  trips: "data/example/vacations.json",
   credits: [],
-  // `/?at=<anchor>` deep links: e.g. /?at=campus opens the flight at the campus beat
-  anchors: { work: "harbor-street", campus: "campus-quad" },
-  loading: { opening: "harbor", order: [{ place: "campus" }], files: {} },
+  // `/?at=<anchor>` deep links: e.g. /?at=studies opens the flight at the university beat
+  anchors: { work: "harbor-street", labs: "quay-street", studies: "oldtown-street" },
+  loading: { opening: "harbor", order: [{ place: "quay" }, { place: "oldtown" }], files: { quay: /data\/example\/quay-area\.json$/, oldtown: /data\/example\/oldtown-area\.json$/ } },
 } satisfies JourneyConfig;

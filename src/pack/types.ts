@@ -60,6 +60,9 @@ export type JourneyConfig = {
   info: InfoItem[];
   /** The one contact link in the footer and the closing card. */
   contact: InfoContact;
+  /** Photo spots on the globe: the trips manifest written by scripts/photos/vacation.mjs, relative to the site root
+   *  (default "data/vacations.json"). Each trip lights its country on the ball; a click opens its photos. */
+  trips?: string;
   /** Data credits shown in the footer after the OpenStreetMap line (engine assets are credited by the engine). */
   credits: string[];
   /** `/?at=<anchor>` deep links (e.g. from a portfolio page): anchor name -> beat id. */
