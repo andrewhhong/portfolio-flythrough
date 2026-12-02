@@ -236,7 +236,10 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
       m.frustumCulled = false; // movers leave their bounding sphere
       return m;
     };
-    const fadeOuter = `(1.0 - smoothstep(${R0.toFixed(1)}, ${R1.toFixed(1)}, length(vWxz)))`;
+    // the surround sea skips the tile rectangle (the tile's own water covers the sea there): drawn twice, the two
+    // half-faded layers showed the tile's outline as a lighter rectangle during the climb-out
+    const outsideTile = `(1.0 - step(abs(vWxz.x), ${hx.toFixed(2)}) * step(abs(vWxz.y), ${hz.toFixed(2)}))`;
+    const fadeOuter = `(1.0 - smoothstep(${R0.toFixed(1)}, ${R1.toFixed(1)}, length(vWxz))) * ${outsideTile}`;
     const uDisc = { value: new Vector2(R1 * 2, R1 * 2.1) };
     const uVis = { value: 1 };
     const mats = {
