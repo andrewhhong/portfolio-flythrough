@@ -206,6 +206,7 @@ under each photo shows its author and licence, linked to the source.
   Coordinates are rounded so no hotel or home position ships. Labels are country level, never a city.
 - **One card per country.** Trips to the same country merge into one lit area labelled with every year.
 - **Credit every photo you didn't take**, even CC0 (courtesy, and it shows provenance). CC-BY requires it.
+  Add one footer line too (`JourneyConfig.credits`): the static story on phones shows trips without the lightbox.
 - **3–6 photos per trip**; landscape and portrait mixed is fine (the lightbox fits each).
 
 **Verify.** On the globe beat, the trip countries glow; click one: the lightbox opens, arrows / swipe work, the

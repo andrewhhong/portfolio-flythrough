@@ -71,7 +71,7 @@ export const JOURNEY = {
   info: INFO,
   contact: CONTACT,
   trips: "data/example/vacations.json",
-  credits: [],
+  credits: ["Trip photos: Wikimedia Commons contributors (CC0), credited on each photo"],
   // `/?at=<anchor>` deep links: e.g. /?at=studies opens the flight at the university beat
   anchors: { work: "harbor-street", labs: "quay-street", studies: "oldtown-street" },
   loading: { opening: "harbor", order: [{ place: "quay" }, { place: "oldtown" }], files: { quay: /data\/example\/quay-area\.json$/, oldtown: /data\/example\/oldtown-area\.json$/ } },
