@@ -165,6 +165,9 @@ function shellLinks(): Plugin {
 }
 
 export default defineConfig(({ command }) => ({
+  // the public URL path. "/" locally; the GitHub Pages demo builds with BASE_PATH=/portfolio-flythrough/
+  // (.github/workflows/pages.yml). Runtime paths go through import.meta.env.BASE_URL.
+  base: process.env.BASE_PATH ?? "/",
   envDir: command === "build" && !process.env.BUILD_WITH_TILES_KEY ? "config/no-env" : undefined,
   // a per-server dependency cache, so parallel dev servers (worktrees, QA) never share one
   cacheDir: process.env.VITE_CACHE_DIR ?? "node_modules/.vite",

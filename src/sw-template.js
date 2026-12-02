@@ -10,13 +10,15 @@
  */
 const BUILD = "__BUILD__";
 const STATIC = "static-v1";
-const HASHED = /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/;
-const DATA = /^\/(?:data|basis|assets\/(?:tex|hdri|figurines))\//;
+// paths are matched relative to the worker's scope, so the site also works under a sub-path (e.g. GitHub Pages)
+const SCOPE = new URL(self.registration.scope).pathname; // "/" or "/portfolio-flythrough/"
+const HASHED = /^assets\/.+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/;
+const DATA = /^(?:data|basis|assets\/(?:tex|hdri|figurines))\//;
 
 let buildP = null;
 async function currentBuild() {
   try {
-    const r = await fetch("/version.json", { cache: "no-store", credentials: "same-origin" });
+    const r = await fetch(`${SCOPE}version.json`, { cache: "no-store", credentials: "same-origin" });
     if (!r.ok) return null; // logged out (401) / offline: don't use the data cache
     const b = (await r.json()).build;
     for (const k of await caches.keys()) if (k.startsWith("data-") && k !== "data-" + b) await caches.delete(k);
@@ -58,7 +60,8 @@ self.addEventListener("fetch", (e) => {
   if (r.method !== "GET" || r.headers.has("range")) return;
   const u = new URL(r.url);
   if (u.origin !== self.location.origin) return;
-  const p = u.pathname;
+  if (!u.pathname.startsWith(SCOPE)) return;
+  const p = u.pathname.slice(SCOPE.length);
   if (HASHED.test(p)) {
     e.respondWith(cached(STATIC, r));
     return;

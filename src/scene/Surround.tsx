@@ -19,7 +19,7 @@ import { Staged, whenSettled } from "./Precompile";
 /** sizeZ: north-south extent when the image is not square (boston-near); defaults to size. */
 type Meta = { locale: string; img: string; water?: string; x0: number; z0: number; size: number; sizeZ?: number; inner: [number, number, number, number] };
 let metaP: Promise<Record<string, Meta>> | null = null;
-const loadMeta = () => (metaP ??= fetch("/data/surround.json").then((r) => r.json()));
+const loadMeta = () => (metaP ??= fetch(`${import.meta.env.BASE_URL}data/surround.json`).then((r) => r.json()));
 /** The surrounds' metadata (public/data/surround.json), fetched once: the lake's shore fields share its squares (lake.ts). */
 export const loadSurroundMeta = (): Promise<Record<string, Meta>> => loadMeta();
 

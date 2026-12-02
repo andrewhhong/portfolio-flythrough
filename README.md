@@ -1,9 +1,23 @@
 # portfolio-flythrough
 
+**[Live demo →](https://andrewhhong.github.io/portfolio-flythrough/)** (the example journey of a fictional "Alex Example": a real
+waterfront built from OpenStreetMap, a globe hop, a procedural campus; scroll to fly)
+
+[![30-second fly-through of the example journey](docs/media/alex-flythrough.gif)](docs/media/alex-flythrough.mp4)
+
+<sub>Looping preview (8 fps); [full-quality MP4, 30 s](docs/media/alex-flythrough.mp4). On phones the demo shows the static
+story (no prerendered video is published); open it on a desktop browser with WebGL for the flight.</sub>
+
 A scroll-driven 3D fly-through of the places in a life: photoreal **tilt-shift miniature** scenes (each one a real
 place, built from open data) joined by hops across a desk globe, with captions for each chapter. React Three Fiber,
 Vite, TypeScript. This repository ships the engine plus one **example journey** ("Alex Example": a real waterfront
 built from OpenStreetMap, a procedural campus, a globe hop between them); you bring your own places.
+
+## Demo build
+
+The demo is deployed by `.github/workflows/pages.yml` on every push to `main`: it runs the tests, builds the example
+pack with `BASE_PATH=/portfolio-flythrough/` (the site's sub-path on GitHub Pages; locally the base stays `/`) and
+publishes `dist/` with GitHub Pages. Forks: change `BASE_PATH` to your repository name.
 
 ## Quick start
 

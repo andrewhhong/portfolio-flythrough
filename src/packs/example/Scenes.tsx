@@ -19,7 +19,7 @@ export function Locales({ stage }: { stage: number }) {
   return (
     <>
       <LocaleGate id="harbor">
-        <AreaScene file="/data/example/harbor-area.json" look={HARBOR_LOOK} />
+        <AreaScene file={`${import.meta.env.BASE_URL}data/example/harbor-area.json`} look={HARBOR_LOOK} />
       </LocaleGate>
       <LocaleGate id="campus">{stage >= 1 && <ExampleTown kind="campus" seed={11} />}</LocaleGate>
     </>

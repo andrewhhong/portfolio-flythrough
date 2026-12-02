@@ -26,7 +26,7 @@ function showToast() {
 
 async function check(reg: ServiceWorkerRegistration | null) {
   try {
-    const r = await fetch("/version.json", { cache: "no-store", credentials: "same-origin" });
+    const r = await fetch(`${import.meta.env.BASE_URL}version.json`, { cache: "no-store", credentials: "same-origin" });
     if (!r.ok) return;
     const { build } = (await r.json()) as { build?: string };
     if (!build || build === BUILD) return;
@@ -51,7 +51,7 @@ export function initUpdates() {
   const go = async () => {
     if ("serviceWorker" in navigator) {
       try {
-        reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+        reg = await navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, { scope: import.meta.env.BASE_URL });
       } catch {
         reg = null; // private mode etc.: plain HTTP caching still applies
       }
