@@ -4,7 +4,7 @@
 three real places built from OpenStreetMap, two globe hops and CC0 photo spots; scroll to fly). It was built in one
 pass by a coding agent from [docs/open-source/ONE_SHOT.md](docs/open-source/ONE_SHOT.md), in 36 minutes.
 
-[![30-second fly-through of the example journey](docs/media/alex-flythrough.gif)](docs/media/alex-flythrough.mp4)
+[![40-second fly-through of the example journey](docs/media/alex-flythrough.gif)](docs/media/alex-flythrough.mp4)
 
 <sub>Looping preview; [full-quality MP4](docs/media/alex-flythrough.mp4). On phones the demo shows the static story (no
 prerendered video is published); open it on a desktop browser with WebGL for the flight.</sub>
