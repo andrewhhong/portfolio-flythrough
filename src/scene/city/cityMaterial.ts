@@ -12,6 +12,7 @@
  */
 import { DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, RGBADepthPacking } from "three";
 import { pbr } from "../pbr";
+import { R2, R2_DEFINE, R3, R3_DEFINE } from "../look";
 
 export const cityUniforms = {
   uP: { value: 0 },
@@ -51,6 +52,7 @@ export const DARK_METAL_LUM = 0.09;
 const VARIETY = `
   {
     #define rdSoot(u, y, top, sd) (0.5 + 0.5 * sin(u * 37.0 + sd * 50.0) * smoothstep(top, 0.0, y) * 0.6)
+    float blindK = 0.0;
     float ms = fract(sd * 11.31);
     // concrete / metal-panel / tall towers: the photo stretched up a tall wall reads as wood grain
     mstyle = ms < 0.34 && hint < 3 && vTop < 4.0 ? 0 : 1;
@@ -91,9 +93,62 @@ const VARIETY = `
         float course = step(0.55, fract(sd * 9.7)) * float(fset < 2) * smoothstep(0.05 + aa.y, 0.05 - aa.y, abs(f.y - (y0 - 0.03)));
         c = mix(c, trim, max(sill, course) * 0.85 * thin);
       }
+      #if R2
+      // round 2: stone walls read as coursed ashlar up close (0.55 m courses, staggered 1.1 m blocks)
+      if (fset == 2 || mstyle == 2) {
+        vec2 aq = vec2(vFac.x / 0.11 + 0.5 * mod(floor(vY / 0.055), 2.0), vY / 0.055);
+        vec2 aw = max(fwidth(aq), vec2(1e-4));
+        float joint = max(pulseAA(aq.y + 0.04, 0.04, aw.y * 1.5), pulseAA(aq.x + 0.025, 0.025, aw.x * 1.5));
+        float blk = cityHash(vec3(floor(aq), sd * 3.0));
+        float near = smoothstep(0.5, 0.15, max(aw.x, aw.y));
+        c *= 1.0 - near * (0.16 * joint + 0.07 * (blk - 0.5));
+      }
+      // brick walls up close: running-bond courses at real size (21.5 × 6.5 cm + 1 cm joints), per-brick tone and
+      // recessed mortar; drawn, not sampled (this shader is at the GPU's 16-texture limit). Fades once sub-pixel.
+      if (fset < 2 && mstyle == 1) {
+        vec2 bq = vec2(vFac.x / 0.0225, vY / 0.0075);
+        bq.x += 0.5 * mod(floor(bq.y), 2.0);
+        vec2 bw = max(fwidth(bq), vec2(1e-4));
+        brickK = smoothstep(0.45, 0.15, max(bw.x, bw.y));
+        float mortar = max(pulseAA(bq.y + 0.13, 0.13, bw.y * 1.5), pulseAA(bq.x + 0.045, 0.045, bw.x * 1.5));
+        float bt = cityHash(vec3(floor(bq), sd * 5.0));
+        vec3 brick = c * (0.86 + 0.28 * bt) * mix(vec3(1.0), vec3(1.05, 0.95, 0.9), step(0.85, bt));
+        c = mix(c, mix(brick, vec3(0.62, 0.6, 0.56) * dot(c, vec3(0.5)) * 1.6, mortar), brickK * 0.85);
+        brickJ = mortar * brickK;
+      }
+      // grime: darker toward the street (splash, exhaust) and rain-darkened under the parapet
+      c *= mix(0.86, 1.0, smoothstep(0.0, 0.5, vY)) * mix(0.9, 1.0, smoothstep(0.02, 0.25, vTop - vY));
+      #endif
       // dark glass with a little sky
       vec3 glassC = mix(vec3(0.07, 0.08, 0.1), vec3(0.22, 0.27, 0.32), fract(sd * 2.2) * 0.6 + 0.2 * smoothstep(0.0, 1.0, f.y));
       c = mix(c, glassC, win);
+      #if R2
+      // round 2: the life behind the glass: blinds pulled to different heights, a few curtains
+      {
+        vec2 wid = floor(g);
+        float bh = cityHash(vec3(wid, sd * 5.0));
+        float blindLen = mstyle == 2 || bh < 0.45 ? 0.0 : (bh - 0.45) * 0.8; // ≤ 44 % of the pane; never on the lancets
+        float blind = win * smoothstep(y0 + wh * (1.0 - blindLen) - aa.y, y0 + wh * (1.0 - blindLen) + aa.y, f.y) * (1.0 - far);
+        vec3 blindC = (bh > 0.9 ? vec3(0.5, 0.4, 0.3) : vec3(0.7, 0.68, 0.62)) * (0.42 + 0.16 * cityHash(vec3(wid, sd * 9.0))); // backlit by the room: darker than the wall
+        c = mix(c, blindC, blind);
+        blindK = blind;
+        #if R3
+        // round 3: curtains drawn to the sides of some panes (muted fabric), and a few rooms glimpsed lit by day
+        // (warm ceiling light deep in the room); every window its own, none on the lancets
+        float cv = cityHash(vec3(wid, sd * 13.0));
+        if (mstyle != 2 && cv > 0.55) {
+          float cw = ww * (0.16 + 0.14 * fract(cv * 7.3));
+          float side = win * (1.0 - smoothstep(cw - aa.x, cw + aa.x, min(f.x - (0.5 - ww * 0.5), (0.5 + ww * 0.5) - f.x)));
+          vec3 fab = cv > 0.9 ? vec3(0.55, 0.3, 0.26) : cv > 0.8 ? vec3(0.3, 0.36, 0.45) : vec3(0.74, 0.7, 0.62);
+          side *= (1.0 - far) * (1.0 - blind);
+          c = mix(c, fab * (0.45 + 0.1 * fract(cv * 31.0)), side);
+          blindK = max(blindK, side);
+        }
+        float roomLit = win * (1.0 - blind) * step(0.93, cityHash(vec3(wid, sd * 21.0))) * (1.0 - far);
+        c = mix(c, vec3(0.42, 0.33, 0.22), roomLit * 0.55);
+        #endif
+      }
+      #endif
       // plinth: the ground storey in darker, coursed stone on stone buildings / some brick ones
       float plinthH = flH * (1.0 + step(0.7, fract(sd * 5.3)));
       float plinth = step(vY, plinthH) * step(0.4, fract(sd * 7.9) + float(fset == 2) * 0.4);
@@ -108,6 +163,9 @@ const VARIETY = `
       vec3 mean = mix(wallC, glassC, ww * wh * (mstyle == 2 ? 0.7 : 1.0));
       diffuseColor.rgb = mix(c, mean, far);
       winMask = mix(win, ww * wh * 0.6, far) * (1.0 - cap);
+      #if R2
+      winMask *= 1.0 - blindK;
+      #endif
       lit = win * step(0.66, cityHash(vec3(floor(g), sd * 37.0))); // ~a third of offices lit, not every window
       lit = mix(winMask * 0.45, lit, 1.0 - far);
     }
@@ -415,8 +473,10 @@ export function createCityMaterial(
       .replace(
         "#include <common>",
         `#include <common>
+        ${R2_DEFINE}${R3_DEFINE}
         uniform float uNight;
-        uniform sampler2D uDay0, uNrm0, uNgt0, uDay1, uNrm1, uNgt1, uDay2, uNrm2, uNgt2, uDay3, uNrm3, uRoof;
+        uniform sampler2D uDay0, uNrm0, uNgt0, uDay1, uNrm1, uNgt1, uDay2, uNrm2, uNgt2, uDay3, uNrm3, uRoof; // at the 16-unit sampler limit with env + shadow maps: no more textures here
+        float brickK = 0.0, brickJ = 0.0; // round 2: near-range brick weight / mortar (colour pass → normal pass)
         varying vec3 vFac; varying float vY; varying float vTop; varying float vG;
         varying vec3 vTanV; varying vec3 vUpV; varying vec2 vWxz; varying float vPitch;
         float cityHash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
@@ -446,6 +506,20 @@ export function createCityMaterial(
           float tone = mix(1.0, 0.76 + 0.42 * pt, 0.6 * k);
           return mix(tone * (1.0 - 0.22 * seam), 1.0, far * 0.5);
         }
+        #if R2
+        // round 2: roofs weather unevenly: sun-bleached and stained patches, moss / algae streaks on pitched
+        // roofs (down the slope), ponding stains on flat ones; 2–10 m scale so it reads from the air
+        float rwN(vec2 x) { vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(cityHash(vec3(i, 1.0)), cityHash(vec3(i + vec2(1, 0), 1.0)), f.x), mix(cityHash(vec3(i + vec2(0, 1), 1.0)), cityHash(vec3(i + vec2(1, 1), 1.0)), f.x), f.y); }
+        vec3 roofWeather(vec3 c, vec2 xz, float sd, float pitch) {
+          float a = rwN(xz * 1.3 + sd * 7.0), b = rwN(xz * 4.1 + sd * 3.0);
+          float stain = smoothstep(0.45, 0.85, a * 0.7 + b * 0.3);
+          c *= 0.84 + 0.3 * a * (0.6 + 0.4 * b);
+          vec3 moss = vec3(dot(c, vec3(0.33))) * vec3(0.78, 0.86, 0.7);
+          c = mix(c, pitch > 0.05 ? moss : c * vec3(0.8, 0.8, 0.78), stain * 0.45);
+          return c;
+        }
+        #endif
         void facade(int set, vec2 uv, out vec3 day, out vec3 nrm, out vec3 ngt) {
           if (set == 0) { day = texture(uDay0, uv).rgb; nrm = texture(uNrm0, uv).xyz; ngt = texture(uNgt0, uv).rgb; }
           else if (set == 1) { day = texture(uDay1, uv).rgb; nrm = texture(uNrm1, uv).xyz; ngt = texture(uNgt1, uv).rgb; }
@@ -591,12 +665,18 @@ export function createCityMaterial(
           vec3 toy = mix(vec3(l), tint, ${ROOF_SAT.toFixed(2)}); // a touch more saturated (miniature paint)
           diffuseColor.rgb = clamp(toy * ${ROOF_GAIN.toFixed(2)} * detail, 0.0, 0.9);
           diffuseColor.rgb *= roofDetail(sd, vWxz, vY, vPitch, 0.9);
+          #if R2
+          diffuseColor.rgb = roofWeather(diffuseColor.rgb, vWxz, sd, vPitch);
+          #endif
         } else {
           float hr = fract(sd * 6.19);
           // tar · gravel · white membrane · standing-seam metal · green (planted / copper-green membrane)
           vec3 roofTone = hr < 0.3 ? vec3(0.95) : hr < 0.55 ? vec3(1.3, 1.26, 1.18) : hr < 0.78 ? vec3(1.6, 1.6, 1.58) : hr < 0.93 ? vec3(1.25, 1.3, 1.36) : vec3(0.85, 1.15, 0.8);
           diffuseColor.rgb = texture(uRoof, vWxz * 0.35).rgb * roofTone * mix(vec3(1.0), tint * 1.4, 0.2);
           diffuseColor.rgb *= roofDetail(sd, vWxz, vY, vPitch, 1.0);
+          #if R2
+          diffuseColor.rgb = roofWeather(diffuseColor.rgb, vWxz, sd, vPitch);
+          #endif
         }`,
       )
       .replace(
@@ -626,6 +706,14 @@ export function createCityMaterial(
           // a tiny per-pane tilt breaks the mirror into panes, as on a real curtain wall
           if (mstyle > 0) nm.xy *= 0.3; // the photo's own window relief would ghost through the procedural windows
           ${district ? "nm.x += bowN;" : ""}
+          #if R2
+          vec2 jg = vec2(dFdx(brickJ), dFdy(brickJ)); // uniform control flow (derivatives)
+          if (brickK > 0.0 && winMask < 0.5) {
+            // recessed joints: tilt the normal across each joint edge (derivative of the mortar mask along the wall)
+            nm.xy += clamp(jg * 0.6, -0.35, 0.35) * brickK;
+            nm = normalize(nm);
+          }
+          #endif
           if (fset == 3) nm = mix(vec3(0.0, 0.0, 1.0), nm, 0.25 * cwFrame) + vec3(0.03 * (cityHash(vec3(cwCell, sd)) - 0.5), 0.03 * (cityHash(vec3(cwCell.yx, sd + 1.0)) - 0.5), 0.0) * smoothstep(0.2, 0.06, max(cwW.x, cwW.y)); // no per-pane tilt once panes are a few pixels (sparkle)
           float tl = dot(vTanV, vTanV);
           if (tl > 1e-6) {
@@ -652,7 +740,12 @@ export function createCityMaterial(
           totalEmissiveRadiance += diffuseColor.rgb * storeSign * (0.25 + 1.1 * smoothstep(0.3, 0.9, uNight));
           totalEmissiveRadiance += vec3(1.0, 0.78, 0.5) * storeGlass * 0.45 * smoothstep(0.3, 0.9, uNight);
           // glass: fresnel sky sheen (high-angle views otherwise reflect only the dark lower hemisphere)
-          if (fset == 3) {
+          #if R2
+          bool sheen = fset == 3 || winMask > 0.01; // round 2: punched windows are glass too (were flat dark holes)
+          #else
+          bool sheen = fset == 3;
+          #endif
+          if (sheen) {
             vec3 nV = normalize(normal), vV = normalize(vViewPosition);
             float fr = pow(1.0 - clamp(dot(nV, vV), 0.0, 1.0), 2.5);
             // analytic sky / ground reflection by the reflected ray's world elevation: open sky above the
@@ -662,12 +755,12 @@ export function createCityMaterial(
             vec3 gndC = vec3(0.12, 0.17, 0.22); // looking down a tower: neighbours + haze, blue-grey, never flat grey
             vec3 env = mix(gndC, skyC, smoothstep(-0.08, 0.06, rW.y));
             float up = smoothstep(0.0, 1.2, vY) * 0.5 + 0.5;
-            totalEmissiveRadiance += env * mix(diffuseColor.rgb, vec3(0.5, 0.62, 0.72), 0.35) * 2.0 * (0.3 + 0.9 * fr) * up * winMask * (1.0 - 0.55 * uNight);
+            totalEmissiveRadiance += env * mix(diffuseColor.rgb, vec3(0.5, 0.62, 0.72), 0.35) * 2.0 * (0.3 + 0.9 * fr) * up * winMask * (1.0 - 0.55 * uNight) * (fset == 3 ? 1.0 : 1.25);
           }
         }`,
       );
   };
-  m.customProgramCacheKey = () => `city-pbr4-${opts.doubleSided ? "2s" : ""}${variety ? "v" : ""}${practical}-${floorH}-${msets.join("")}-${opts.storefrontMinZ ?? "x"}${district ? "-d1" : ""}`;
+  m.customProgramCacheKey = () => `city-pbr4-${R2 ? "r2-" : ""}${R3 ? "r3-" : ""}${opts.doubleSided ? "2s" : ""}${variety ? "v" : ""}${practical}-${floorH}-${msets.join("")}-${opts.storefrontMinZ ?? "x"}${district ? "-d1" : ""}`;
   void opts.colW;
   return m;
 }

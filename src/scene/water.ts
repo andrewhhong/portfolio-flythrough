@@ -5,6 +5,7 @@
  */
 import { Color, MeshStandardMaterial, Vector2, Vector4, type Texture } from "three";
 import { cityUniforms } from "./city/cityMaterial";
+import { R2, R2_DEFINE } from "./look";
 
 /**
  * `lake`: a water body coloured by depth (src/scene/lake.ts: Lake Michigan): `shallow` over the near-shore
@@ -52,7 +53,12 @@ export function waterMaterial(o: { color?: string; scale?: number; strength?: nu
       .replace(
         "#include <common>",
         `#include <common>
-        uniform float uTime; varying vec2 vWxz;${lake ? `
+        ${R2_DEFINE}
+        uniform float uTime; varying vec2 vWxz; float wWind = 0.5;
+        float wNoise2(vec2 x) { vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+          float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453), b = fract(sin(dot(i + vec2(1, 0), vec2(127.1, 311.7))) * 43758.5453);
+          float c = fract(sin(dot(i + vec2(0, 1), vec2(127.1, 311.7))) * 43758.5453), d = fract(sin(dot(i + vec2(1, 1), vec2(127.1, 311.7))) * 43758.5453);
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y); }${lake ? `
         uniform sampler2D uShore; uniform vec4 uShoreRect; uniform float uShoreOn;
         uniform vec3 uDeep; uniform vec3 uShallow; uniform vec2 uShelf;
         // metres from the shore (eased out to open lake over the field square's outer 6 %)
@@ -101,7 +107,13 @@ export function waterMaterial(o: { color?: string; scale?: number; strength?: nu
           float fw = length(fwidth(wp));
           // from altitude: calmer normals (no sun-glint sprinkle), see roughness below
           float farW = smoothstep(120.0, 420.0, length(vViewPosition));
+          #if R2
+          // round 2: wind slicks / cat's paws (20–150 m): calm glassy lanes and rougher, rippled patches, so
+          // the sky's reflection breaks up the way real water does from the air (was one uniform sheet)
+          vec2 gr = waveGrad(wp, uTime, fw) * ${strength} * (1.0 - 0.6 * farW) * mix(0.45, 1.5, wWind); // wWind: roughness block (runs first)
+          #else
           vec2 gr = waveGrad(wp, uTime, fw) * ${strength} * (1.0 - 0.85 * farW);
+          #endif
           vec3 nW = normalize(vec3(-gr.x, 1.0, -gr.y));
           normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
         }`,
@@ -109,7 +121,11 @@ export function waterMaterial(o: { color?: string; scale?: number; strength?: nu
       .replace(
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.28, smoothstep(120.0, 420.0, length(vViewPosition)));`,
+        roughnessFactor = mix(roughnessFactor, 0.28, smoothstep(120.0, 420.0, length(vViewPosition)));
+        #if R2
+        wWind = smoothstep(0.25, 0.75, wNoise2(vWxz * 0.045 + vec2(uTime * 0.01, 0.0)) * 0.65 + wNoise2(vWxz * 0.16 + 3.7) * 0.35);
+        roughnessFactor = mix(roughnessFactor * 0.6, roughnessFactor * 1.35 + 0.05, wWind);
+        #endif`,
       )
       .replace(
         "#include <color_fragment>",
@@ -117,9 +133,13 @@ export function waterMaterial(o: { color?: string; scale?: number; strength?: nu
         ${lake ? `// Lake Michigan (lake.ts): turquoise over the sandy near-shore shelf, blue-green offshore
         diffuseColor.rgb = mix(uShallow, uDeep, smoothstep(uShelf.x, uShelf.y, shoreDist(vWxz)));
         diffuseColor.rgb *= 0.92 + 0.08 * sin(vWxz.x * 0.05 + vWxz.y * 0.03);` : `// deeper water further out reads darker; shallows a touch greener
-        diffuseColor.rgb *= 0.85 + 0.15 * sin(vWxz.x * 0.05 + vWxz.y * 0.03);`}${o.fade ? `\n        diffuseColor.a *= clamp(${o.fade}, 0.0, 1.0);` : ""}`,
+        diffuseColor.rgb *= 0.85 + 0.15 * sin(vWxz.x * 0.05 + vWxz.y * 0.03);`}
+        #if R2
+        // real water's body colour is dark and muted; the sky reflection supplies the blue
+        diffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(0.3, 0.55, 0.15))), diffuseColor.rgb, 0.7) * 0.82;
+        #endif${o.fade ? `\n        diffuseColor.a *= clamp(${o.fade}, 0.0, 1.0);` : ""}`,
       );
   };
-  m.customProgramCacheKey = () => `water3-${scale}-${strength}-${o.fade ?? ""}-${lake ? lake.mPerLevel : 0}`;
+  m.customProgramCacheKey = () => `water3-${R2 ? "r2-" : ""}${scale}-${strength}-${o.fade ?? ""}-${lake ? lake.mPerLevel : 0}`;
   return m;
 }

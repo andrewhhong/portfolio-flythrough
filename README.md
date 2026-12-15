@@ -14,6 +14,21 @@ place, built from open data) joined by hops across a desk globe, with captions f
 Vite, TypeScript. This repository ships the engine plus one **example journey** ("Alex Example": a real waterfront
 built from OpenStreetMap, a procedural campus, a globe hop between them); you bring your own places.
 
+## What's new (December 2026)
+
+- **Priority loading**: later places download in reading order around where the reader is heading; the current
+  place always comes first, slow links defer far-ahead places.
+- **Ready before the click**: other pages of your site can prerender the tour (Chrome speculation rules); the engine
+  builds the scene hidden and starts at once on activation.
+- **Photoreal pass**: brick, stone, windows with blinds and curtains, roof weathering, road wear, three tree species,
+  haze with distance, wider contact shadows (all in the shaders, no extra textures).
+- **Calmer camera**: speed caps, damped focus pulls, a gentler handheld drift, with tests on every beat.
+- **Per-beat lens**: `aerial` opens the focal plane on high shots so real places read, while street shots keep
+  the miniature blur.
+- **Closing profile card**: cover, photo or initials, headline, detail rows and a primary button, all from config.
+
+Details and settings: [docs/open-source/FEATURES.md §8](docs/open-source/FEATURES.md#8-loading-look-and-lens-december-2026).
+
 ## Demo build
 
 The demo is deployed by `.github/workflows/pages.yml` on every push to `main`: it runs the tests, builds the example

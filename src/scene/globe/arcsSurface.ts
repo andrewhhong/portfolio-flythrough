@@ -13,6 +13,7 @@
  *    looks) is honoured as the same "mip bias" on the dot lattice.
  * Same colours / alphas as the old canvas look (sRGB, blended in sRGB like the 2D canvas did).
  */
+import { isPrerendering } from "../../prerender";
 import { ClampToEdgeWrapping, DataTexture, LinearFilter, LinearMipmapLinearFilter, NoColorSpace, RedFormat, RepeatWrapping, RGBAFormat, UnsignedByteType } from "three";
 import { LAND_URL_PATH } from "./landData";
 import { globeMapUniforms } from "./globeState";
@@ -135,6 +136,7 @@ export function loadLandSdf(): Promise<DataTexture> {
         })
         .then(resolve, reject);
     let w: Worker;
+    if (isPrerendering()) return void fallback(); // prerendered from About: no workers until the click (src/prerender.ts)
     try {
       w = new Worker(new URL("./landSdf.worker.ts", import.meta.url), { type: "module", name: "globe-land" });
     } catch {

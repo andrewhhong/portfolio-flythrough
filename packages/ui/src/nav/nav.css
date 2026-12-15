@@ -161,13 +161,11 @@
   display: inline-flex;
   align-items: center;
   gap: 0.5em;
-  min-height: 40px;
-  padding: 0 var(--space-4, 16px);
+  min-height: 44px; /* --size-tap; nav.css keeps to the ADR-7 token families */
+  padding: 0 var(--space-5, 24px);
   border-radius: var(--radius-pill, 999px);
-  font-family: var(--font-mono, ui-monospace, Menlo, monospace);
-  font-size: 12px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  /* the same type as .ui-button: it sits in one row with them */
+  font: var(--font-weight-bold, 600) var(--font-size-md, 16px) / 1 var(--font-sans, "Helvetica Neue", Helvetica, Arial, sans-serif);
   text-decoration: none;
   white-space: nowrap;
   transition:

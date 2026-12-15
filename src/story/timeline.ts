@@ -49,10 +49,15 @@ export type ResolvedPalette = {
   tiltBlur: number;
   /** depth-of-field strength multiplier (1 = the photographic default) */
   dofScale: number;
+  aerial: number;
   envIntensity: number;
   horizon: Color;
   stars: number;
   sunElev: number;
+  /** IBL: blending from `hdri` to `hdriTo` by `hdriT` (the same key on a hold) */
+  hdri: string;
+  hdriTo: string;
+  hdriT: number;
 };
 
 export type Sample = {
@@ -320,10 +325,14 @@ export function buildTimeline(beats: Beat[], opts: { captionFade?: number } = {}
     focusY: p.focusY ?? 0.45,
     tiltBlur: p.tiltBlur ?? 0.28,
     dofScale: p.dofScale ?? 1,
+    aerial: p.aerial ?? 0,
     envIntensity: p.envIntensity ?? 0.9,
     horizon: new Color(p.horizon ?? p.fog),
     stars: p.stars ?? 0,
     sunElev: p.sunElev ?? 1,
+    hdri: p.hdri ?? ((p.night ?? 0) > 0.35 ? "citySunset" : "cityDay"),
+    hdriTo: p.hdri ?? ((p.night ?? 0) > 0.35 ? "citySunset" : "cityDay"),
+    hdriT: 0,
   });
   const palettes = beats.map((b) => toResolved(b.palette));
   const cruises = beats.map((b) => (b.cruise ? toResolved(b.cruise) : null));
@@ -342,10 +351,14 @@ export function buildTimeline(beats: Beat[], opts: { captionFade?: number } = {}
     out.focusY = a.focusY + (b.focusY - a.focusY) * t;
     out.tiltBlur = a.tiltBlur + (b.tiltBlur - a.tiltBlur) * t;
     out.dofScale = a.dofScale + (b.dofScale - a.dofScale) * t;
+    out.aerial = a.aerial + (b.aerial - a.aerial) * t;
     out.envIntensity = a.envIntensity + (b.envIntensity - a.envIntensity) * t;
     out.horizon.copy(a.horizon).lerp(b.horizon, t);
     out.stars = a.stars + (b.stars - a.stars) * t;
     out.sunElev = a.sunElev + (b.sunElev - a.sunElev) * t;
+    out.hdri = a.hdri;
+    out.hdriTo = b.hdri;
+    out.hdriT = t;
   };
 
   // ---- captions ------------------------------------------------------------
@@ -580,7 +593,9 @@ export function buildTimeline(beats: Beat[], opts: { captionFade?: number } = {}
       out[i * 7 + 4] = out[i * 7 + 1] + y * L;
       out[i * 7 + 5] = out[i * 7 + 2] + z * L;
     }
-    for (let i = 0; i < n; i++) out[i * 7 + 6] = raw[i * 7 + 6]; // fov is already smooth
+    // fov: the gaze kernel too (round 2 camera audit, scripts/qa/camera-motion.test.ts): the per-key fov stepped
+    // ~2.5° within 0.2 vh at six key boundaries (with a Catmull-Rom overshoot), a zoom pop on one scroll tick
+    blur(raw, 7, 6, gl, out);
     return out;
   })();
   /** C1 (uniform Catmull-Rom) read of the smoothed table. */

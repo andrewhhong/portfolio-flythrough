@@ -1,0 +1,82 @@
+{
+ "cityDay": {
+  "file": "potsdamer_platz",
+  "gmax": 16.0,
+  "sunDir": [
+   0.5783,
+   0.3524,
+   -0.7358
+  ],
+  "sunElevDeg": 20.6,
+  "sunColor": [
+   1.0,
+   0.908,
+   0.768
+  ],
+  "bytes": 330050
+ },
+ "citySunset": {
+  "file": "venice_sunset",
+  "gmax": 16.0,
+  "sunDir": [
+   0.8083,
+   0.0584,
+   0.5859
+  ],
+  "sunElevDeg": 3.3,
+  "sunColor": [
+   1.0,
+   0.149,
+   0.0
+  ],
+  "bytes": 352115
+ },
+ "lake": {
+  "file": "lakeside",
+  "gmax": 16.0,
+  "sunDir": [
+   0.6876,
+   0.5265,
+   0.5001
+  ],
+  "sunElevDeg": 31.8,
+  "sunColor": [
+   0.986,
+   1.0,
+   0.897
+  ],
+  "bytes": 387301
+ },
+ "harbor": {
+  "file": "docklands_02",
+  "gmax": 16.0,
+  "sunDir": [
+   0.6647,
+   0.5692,
+   0.4839
+  ],
+  "sunElevDeg": 34.7,
+  "sunColor": [
+   0.994,
+   1.0,
+   0.913
+  ],
+  "bytes": 416124
+ },
+ "country": {
+  "file": "meadow_2",
+  "gmax": 16.0,
+  "sunDir": [
+   0.7194,
+   0.4539,
+   0.5258
+  ],
+  "sunElevDeg": 27.0,
+  "sunColor": [
+   1.0,
+   0.888,
+   0.752
+  ],
+  "bytes": 533362
+ }
+}

@@ -2,6 +2,8 @@
  * The live WebGL flight (desktop default). Lazy-loaded by App so the fallback
  * and reduced-motion paths never download the 3D stack.
  */
+import { PrerenderResizeObserver } from "./prerender";
+import { installAerialPerspective } from "./scene/aerialPerspective";
 import { Canvas } from "@react-three/fiber";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { initScroll, journey, timeline } from "./journey";
@@ -19,6 +21,8 @@ import { VH_PER_WEIGHT } from "./layout";
 import { stableVh } from "./viewport";
 import { Sky } from "./scene/Sky";
 import { DragLook } from "./ui/DragLook";
+
+installAerialPerspective(); // round 3: distance haze in every fogged material (before any program compiles)
 
 /** Spike status pill: only shown when tiles were requested but aren't usable. */
 function TilesNotice() {
@@ -47,7 +51,8 @@ export default function Flight() {
           dpr={MAX_DPR}
           // the stage never changes height with mobile toolbars (styles.css), so the renderer only resizes on real size
           // changes; no re-measure on scroll (pointer math uses offsetX/Y, and it was a layout read every scroll)
-          resize={{ scroll: false, debounce: { scroll: 0, resize: 120 } }}
+          // (polyfill: the tour prerendered from About gets its size while hidden, src/prerender.ts)
+          resize={{ scroll: false, debounce: { scroll: 0, resize: 120 }, polyfill: PrerenderResizeObserver }}
           gl={{ antialias: true, powerPreference: "high-performance", preserveDrawingBuffer: journey.shotP != null || journey.capture }}
           frameloop={journey.capture ? "never" : "always"}
           camera={{ near: 0.2, far: 4000, fov: 50 }}

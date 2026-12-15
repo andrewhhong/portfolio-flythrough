@@ -9,15 +9,17 @@
  */
 import {
   DataTexture,
+  ImageBitmapLoader,
   LinearSRGBColorSpace,
   MeshStandardMaterial,
   RepeatWrapping,
   SRGBColorSpace,
+  Texture,
   TextureLoader,
-  type Texture,
   type WebGLRenderer,
 } from "three";
 import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
+import { R2, R3, R3_DEFINE } from "./look";
 import { registerLoad } from "../journey";
 
 export type MapKind = "color" | "normal" | "roughness";
@@ -27,6 +29,9 @@ const slots = new Map<string, Slot & { resolve: (t: Texture) => void; id: string
 const listeners = new Map<string, ((t: Texture) => void)[]>();
 let started = false;
 let ktx2: KTX2Loader | null = null;
+let setKtx2Ready!: () => void;
+/** resolves once initTextures has run (with or without KTX2 support) */
+const ktx2Ready = new Promise<void>((r) => (setKtx2Ready = r));
 
 function placeholder(map: MapKind) {
   const px = map === "normal" ? [128, 128, 255, 255] : map === "roughness" ? [230, 230, 230, 255] : [200, 196, 188, 255];
@@ -77,6 +82,33 @@ export function pbr(id: string, map: MapKind): Slot {
   return s;
 }
 
+/**
+ * An aerial ground image (corridor band / surround) as a texture: the KTX2 (ETC1S + mips, transcoded in the loader's
+ * workers, block-compressed on the GPU; scripts/assets/encode-aerials-ktx2.sh) when the transcoder is up, else the
+ * JPEG via an off-thread ImageBitmap. `flip`: the JPEG path decodes y-flipped (the KTX2 was encoded flipped to match).
+ * Resolves with a texture ready for initTexture; colour space sRGB, the caller sets filtering / anisotropy.
+ */
+/** `?aerial=jpg`: the JPEG path (QA A/B of the KTX2 aerials). */
+const FORCE_JPEG = typeof location !== "undefined" && new URLSearchParams(location.search).get("aerial") === "jpg";
+export async function loadAerial(url: string, flip: boolean): Promise<Texture> {
+  await ktx2Ready;
+  if (ktx2 && !FORCE_JPEG) {
+    try {
+      const t = await ktx2.loadAsync(`${url}.ktx2`);
+      t.colorSpace = SRGBColorSpace;
+      return t;
+    } catch {
+      // fall through to the JPEG
+    }
+  }
+  const img = await new Promise<ImageBitmap>((res, rej) => new ImageBitmapLoader().setOptions({ imageOrientation: flip ? "flipY" : "none" }).load(`${url}.jpg`, res, undefined, rej));
+  const t = new Texture(img);
+  t.flipY = false;
+  t.colorSpace = SRGBColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+
 /** Call once with the renderer (inside the Canvas): enables KTX2 and starts every queued load. */
 export function initTextures(gl: WebGLRenderer) {
   if (started) return;
@@ -86,6 +118,7 @@ export function initTextures(gl: WebGLRenderer) {
   } catch {
     ktx2 = null;
   }
+  setKtx2Ready();
   slots.forEach(start);
 }
 
@@ -127,6 +160,36 @@ export function groundMaterial(o: { id: string; scale: number; tint?: string; ro
       .replaceAll("vMapUv", `(vGxz * ${o.scale.toFixed(4)})`)
       .replaceAll("vNormalMapUv", `(vGxz * ${o.scale.toFixed(4)})`)
       .replaceAll("vRoughnessMapUv", `(vGxz * ${o.scale.toFixed(4)})`);
+    // round 2 (photoreal pass): macro variation in world space (5–100 m), the thing that makes ground read
+    // as real from the air; kept when the texture itself has faded to its mean far away
+    const macro = !R2 ? 0 : o.id.startsWith("Grass") ? 1 : o.id.startsWith("Asphalt") ? 0.45 : 0.25;
+    if (macro) {
+      s.fragmentShader = s.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+          float gmH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float gmN(vec2 x) { vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(gmH(i), gmH(i + vec2(1, 0)), f.x), mix(gmH(i + vec2(0, 1)), gmH(i + vec2(1, 1)), f.x), f.y); }
+          float gmF(vec2 p) { return gmN(p) * 0.5 + gmN(p * 2.07 + 5.2) * 0.3 + gmN(p * 4.3 + 1.7) * 0.2; }`,
+        )
+        .replace(
+          "#include <color_fragment>",
+          `#include <color_fragment>
+          {
+            float big = gmF(vGxz * 0.11), mid = gmF(vGxz * 0.47 + 9.1), fine = gmN(vGxz * 2.3 + 3.3);
+            ${o.id.startsWith("Grass") ? `// lawn / field: lush dark patches, sun-dried straw patches, worn thin spots
+            float dry = smoothstep(0.52, 0.78, big * 0.65 + mid * 0.35);
+            float lush = smoothstep(0.5, 0.25, mid);
+            vec3 g = diffuseColor.rgb;
+            g *= mix(1.0, 0.68, lush);
+            g = mix(g, vec3(dot(g, vec3(0.45, 0.45, 0.1))) * vec3(1.22, 1.08, 0.72), dry * 0.8);
+            g *= 0.85 + 0.3 * fine;
+            diffuseColor.rgb = mix(diffuseColor.rgb, g, ${macro.toFixed(2)});
+            diffuseColor.rgb *= vec3(0.96, 0.97, 1.0); // less lime: real lawn is greyer than paint` : `diffuseColor.rgb *= 1.0 + ${macro.toFixed(2)} * ((big - 0.5) * 0.35 + (mid - 0.5) * 0.25 + (fine - 0.5) * 0.12);`}
+          }`,
+        );
+    }
     if (o.farFade) {
       // far away a tiling texture beats against the pixel grid into big light / dark blotches that crawl
       // as the camera moves (bugs.md #62): once a pixel spans more than ~1/8 of a repeat, blend to the
@@ -143,7 +206,7 @@ export function groundMaterial(o: { id: string; scale: number; tint?: string; ro
         .replace("mapN.xy *= normalScale;", "mapN.xy *= normalScale * (1.0 - farK);");
     }
   };
-  m.customProgramCacheKey = () => `ground-${o.id}-${o.scale}${o.farFade ? "-far" : ""}`;
+  m.customProgramCacheKey = () => `ground-${o.id}-${o.scale}${o.farFade ? "-far" : ""}${R2 ? "-r2" : ""}`;
   return m;
 }
 
@@ -211,7 +274,8 @@ export function roadDetail(m: MeshStandardMaterial) {
         float rdH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float rdN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(rdH(i), rdH(i + vec2(1, 0)), f.x), mix(rdH(i + vec2(0, 1)), rdH(i + vec2(1, 1)), f.x), f.y); }
-        float rdWet = 0.0; uniform float uWet;`,
+        float rdWet = 0.0; uniform float uWet;
+        ${R3_DEFINE}`,
       )
       .replace(
         "#include <color_fragment>",
@@ -240,6 +304,25 @@ export function roadDetail(m: MeshStandardMaterial) {
           float rim = on * smoothstep(0.024, 0.027, d) * (1.0 - smoothstep(0.03, 0.034, d));
           c = mix(c, vec3(0.13, 0.12, 0.11) * (0.85 + 0.3 * step(0.5, fract((fc.x - at.x) * 90.0))), cover * near);
           c = mix(c, vec3(0.32, 0.31, 0.29), rim * near);
+          #if R3
+          // round 3: utility-cut patches (rectangles of newer, darker asphalt, 2–8 m, at a hashed angle per 5-unit
+          // cell) and sealed cracks (meandering tar lines, ridged noise, ~1 px wide at any distance)
+          {
+            vec2 pc = floor(vGxz / 5.0);
+            float on = step(0.62, rdH(pc + 1.9));
+            float ang = rdH(pc + 4.4) * 3.1416;
+            vec2 q = vGxz - (pc + 0.25 + 0.5 * vec2(rdH(pc + 2.7), rdH(pc + 8.1))) * 5.0;
+            q = mat2(cos(ang), -sin(ang), sin(ang), cos(ang)) * q;
+            vec2 half_ = vec2(0.1 + 0.3 * rdH(pc + 5.5), 0.08 + 0.14 * rdH(pc + 6.6));
+            vec2 e = abs(q) - half_;
+            float inside = on * (1.0 - smoothstep(-0.004, 0.004, max(e.x, e.y)));
+            c = mix(c, c * vec3(0.74, 0.74, 0.76), inside);
+            float rn = abs(rdN(vGxz * 1.3 + 31.0) - 0.5) + abs(rdN(vGxz * 4.1 + 7.0) - 0.5) * 0.35;
+            float w = max(0.012, px * 0.9);
+            float crack = (1.0 - smoothstep(0.0, w, rn)) * smoothstep(0.35, 0.6, rdN(vGxz * 0.21 + 3.0));
+            c = mix(c, vec3(0.06, 0.06, 0.065), crack * 0.75);
+          }
+          #endif
           diffuseColor.rgb = mix(diffuseColor.rgb, c, 0.35 + 0.65 * near);
         }`,
       )
@@ -250,7 +333,7 @@ export function roadDetail(m: MeshStandardMaterial) {
       );
   };
   const key = m.customProgramCacheKey();
-  m.customProgramCacheKey = () => `${key}-road`;
+  m.customProgramCacheKey = () => `${key}-road${R3 ? "-r3" : ""}`;
   return m;
 }
 

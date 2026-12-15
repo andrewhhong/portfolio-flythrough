@@ -9,6 +9,7 @@
  */
 import { AreaScene, type AreaLook } from "../../scene/area/AreaScene";
 import { LocaleGate } from "../../scene/LocaleGate";
+import type { LocaleId } from "../../story/types";
 
 /** Module-level (stable identity): a new look object per render would rebuild the whole area. */
 // pastel stucco and terracotta tile (a mixed stone / render waterfront)
@@ -39,14 +40,17 @@ const OLDTOWN_LOOK: Partial<AreaLook> = {
   grass: "#7f9a5e",
 };
 
-export function Locales({ stage }: { stage: number }) {
+/** later places' code chunks to prefetch (none: the example's scenes are all one small AreaScene) */
+export const PLACE_CHUNKS: (() => Promise<unknown>)[] = [];
+
+export function Locales({ mounted }: { stage: number; mounted: ReadonlySet<LocaleId> }) {
   return (
     <>
       <LocaleGate id="harbor">
         <AreaScene file={`${import.meta.env.BASE_URL}data/example/harbor-area.json`} look={HARBOR_LOOK} />
       </LocaleGate>
-      <LocaleGate id="quay">{stage >= 1 && <AreaScene file={`${import.meta.env.BASE_URL}data/example/quay-area.json`} look={QUAY_LOOK} />}</LocaleGate>
-      <LocaleGate id="oldtown">{stage >= 2 && <AreaScene file={`${import.meta.env.BASE_URL}data/example/oldtown-area.json`} look={OLDTOWN_LOOK} />}</LocaleGate>
+      <LocaleGate id="quay">{mounted.has("quay") && <AreaScene file={`${import.meta.env.BASE_URL}data/example/quay-area.json`} look={QUAY_LOOK} />}</LocaleGate>
+      <LocaleGate id="oldtown">{mounted.has("oldtown") && <AreaScene file={`${import.meta.env.BASE_URL}data/example/oldtown-area.json`} look={OLDTOWN_LOOK} />}</LocaleGate>
     </>
   );
 }

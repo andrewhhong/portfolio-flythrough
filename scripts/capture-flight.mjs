@@ -1,5 +1,5 @@
 // Capture the full flight as a JPEG frame sequence (for the prerendered fallback).
-// Usage: node scripts/capture-flight.mjs [--seconds 80] [--fps 24] [--w 1280] [--h 800] [--out .asset-cache/flight] [--limit N]
+// Usage: node scripts/capture-flight.mjs [--seconds 80] [--fps 24] [--w 1280] [--h 800] [--out .asset-cache/flight] [--limit N] [--query grain=0]
 // Needs a running dev/preview server. Scroll progress is linear in time, so holds get the
 // same share of the recording as they get of the scroll.
 import { chromium } from "playwright-core";
@@ -21,7 +21,9 @@ const browser = await chromium.launch({ channel: "chrome", args: ["--use-angle=m
 const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
-await page.goto(`${base}/?capture&p=0`);
+// --query: extra URL params; the fallback is captured with grain=0 (Dec 14): film grain is noise to the video
+// encoder (a third of the bitrate) and doesn't survive 960x600 anyway
+await page.goto(`${base}/?capture&p=0${arg("query", "") ? `&${arg("query", "")}` : ""}`);
 await page.waitForFunction(() => window.__ready?.() && window.__captureFrame, null, { timeout: 60000 });
 // warm every locale's shaders/textures by touching the whole path once
 for (const p of [0, 0.25, 0.5, 0.75, 1]) await page.evaluate((p) => window.__captureFrame(p, 0, 0.5), p);

@@ -5,7 +5,7 @@ export type SkipToSiteProps = {
 };
 
 export const SKIP_DEFAULTS = {
-  href: "/about",
+  href: "/",
   label: "Skip to portfolio →",
   ariaLabel: "Skip the 3D tour and go to the portfolio",
 } as const;

@@ -31,9 +31,21 @@ const INFO: InfoItem[] = [
     id: "hello",
     beat: "oldtown-sunset",
     at: [0.3, 1],
-    kicker: "Thanks for visiting",
-    title: "Say hello",
-    caption: CONTACT.text,
+    kicker: "Thanks for visiting.",
+    title: "Alex Example",
+    // the closing profile card (ui/InfoLayer.tsx ProfileCard): optional cover image and photo (initials without
+    // one), headline, place, detail rows (icon "work" | "school") and ctas[0] as the primary button (it carries the
+    // LinkedIn mark when it links to linkedin.com); any further ctas sit underneath as plain links
+    profile: {
+      name: "Alex Example",
+      role: "Software Engineer at Example Co.",
+      place: "Example City",
+      url: CONTACT.href,
+      details: [
+        { icon: "work", title: "Example Co.", sub: "Software Engineer · 2024 – Present" },
+        { icon: "school", title: "Example University", sub: "B.S. Computer Science · 2017 – 2021" },
+      ],
+    },
     ctas: [{ label: "Visit my site", href: CONTACT.href, external: true }],
   },
 ];

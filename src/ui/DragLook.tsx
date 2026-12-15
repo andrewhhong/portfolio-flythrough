@@ -132,24 +132,28 @@ export function DragLook({ stage }: { stage: RefObject<HTMLDivElement | null> })
     };
   }, [stage]);
 
-  // one-time hint, desktop (fine pointer) only, once the scene is up
+  // one-time hint, desktop (fine pointer) only. Not on the opening frame (unslop, the client Dec 4: that frame
+  // keeps only "Scroll to begin" and the skip pill): it waits for the first scroll, then shows once the
+  // visitor pauses, where a drag still does something.
   useEffect(() => {
     if (journey.capture || journey.shotP != null || store.get()) return;
     if (!matchMedia("(pointer: fine)").matches || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    let show = 0, hide = 0;
-    const poll = setInterval(() => {
-      // the opening scene is up (not isReady(): later places now prefetch right after the hand-off — bugs.md
-      // #84 — so "nothing pending" can be a long way off)
-      if (!load.critical) return;
-      clearInterval(poll);
+    let show = 0, hide = 0, done = false;
+    const onScroll = () => {
+      if (done) return;
+      clearTimeout(show);
       show = window.setTimeout(() => {
+        if (!load.critical || !dragLook.enabled || dragLook.locked) return; // try again on the next pause
+        done = true;
+        window.removeEventListener("scroll", onScroll);
         setHint((h) => (h === "hidden" ? "shown" : h));
         store.set();
         hide = window.setTimeout(() => setHint("gone"), 6000);
       }, 1500);
-    }, 250);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
-      clearInterval(poll);
+      window.removeEventListener("scroll", onScroll);
       clearTimeout(show);
       clearTimeout(hide);
     };

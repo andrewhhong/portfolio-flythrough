@@ -60,9 +60,9 @@ describe("TopBar", () => {
 });
 
 describe("SkipToSite", () => {
-  it("is a plain link to /about with the ADR-8 copy and label", () => {
+  it("is a plain link to / (About) with the ADR-8 copy and label", () => {
     const a = anchors(renderToString(<SkipToSite />))[0]!;
-    expect(a.attrs.href).toBe("/about");
+    expect(a.attrs.href).toBe("/");
     expect(a.attrs.class).toBe("ui-skip");
     expect(a.attrs["aria-label"]).toBe("Skip the 3D tour and go to the portfolio");
     expect(a.text).toBe("Skip to portfolio →");

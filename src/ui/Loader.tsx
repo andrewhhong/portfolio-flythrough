@@ -29,7 +29,7 @@ export function Loader() {
   const train = useRef<SVGGElement>(null);
   const pct = useRef<HTMLSpanElement>(null);
   const [label, setLabel] = useState(load.label);
-  const [lit, setLit] = useState(0); // carriage windows lit (0..4): progress you can see on the train
+  const [, setLit] = useState(0); // carriage windows lit (0..4): progress you can see on the train
   const peakPending = useRef(1);
 
   // lock the story while the loader covers it
@@ -130,55 +130,12 @@ export function Loader() {
       {phase !== "gone" && (
         <div className={`loader${phase === "leaving" ? " leaving" : ""}`} role="progressbar" aria-label="Loading" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(shown.current * 100)}>
           <div className="loader-card">
-            <h1>{PACK.config.person.name}</h1>
-            <svg className="loader-scene" viewBox="0 0 260 70" aria-hidden="true">
-              {/* a little diorama strip: grass, a curve of track with sleepers, two trees, a station */}
-              <defs>
-                <linearGradient id="ld-ground" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stopColor="var(--ld-grass-hi)" />
-                  <stop offset="1" stopColor="var(--ld-grass)" />
-                </linearGradient>
-              </defs>
-              <rect x="6" y="44" width="248" height="18" rx="9" fill="url(#ld-ground)" />
-              {Array.from({ length: 30 }, (_, i) => (
-                <rect key={i} x={12 + i * 8.2} y="49.5" width="3" height="7" rx="0.6" fill="var(--ld-sleeper)" />
-              ))}
-              <rect x="10" y="50.5" width="240" height="1.3" fill="var(--ld-rail)" />
-              <rect x="10" y="54.5" width="240" height="1.3" fill="var(--ld-rail)" />
-              <g transform="translate(70 30)"><g className="ld-tree"><rect x="-1" y="8" width="2" height="8" fill="var(--ld-trunk)" /><circle r="7" cy="6" fill="var(--ld-leaf)" /></g></g>
-              <g transform="translate(196 32)"><g className="ld-tree"><rect x="-1" y="6" width="2" height="8" fill="var(--ld-trunk)" /><circle r="5.5" cy="5" fill="var(--ld-leaf)" /></g></g>
-              <g transform="translate(232 30)">
-                <rect x="-9" y="6" width="18" height="12" fill="var(--ld-brick)" />
-                <path d="M-11 6 L0 -1 L11 6Z" fill="var(--ld-roof)" />
-                <rect x="-2" y="11" width="4" height="7" fill="var(--ld-door)" />
-                {/* the station lamp lights and a little flag pops up when the train arrives */}
-                <rect x="12" y="2" width="0.8" height="16" fill="var(--ld-rail)" />
-                <circle className={`ld-lamp${load.critical ? " on" : ""}`} cx="12.4" cy="2" r="1.8" />
-                <g className={`ld-flag${load.critical ? " up" : ""}`}><rect x="-0.4" y="-12" width="0.8" height="11" fill="var(--ld-rail)" /><path d="M0.4 -12 L7 -10 L0.4 -8Z" fill="var(--ld-car)" /></g>
-              </g>
-              <g ref={train} transform="translate(20 0)">
-                {/* engine + one car, facing right */}
-                <g className={`ld-smoke${load.critical ? " toot" : ""}`}><circle cx="2" cy="27" r="2.2" /><circle cx="-1" cy="22" r="2.8" /><circle cx="-5" cy="17" r="3.2" /></g>
-                <rect x="-30" y="36" width="18" height="11" rx="2" fill="var(--ld-car)" />
-                <rect x="-27" y="38.5" width="4" height="3.5" rx="0.6" className={`ld-win${lit >= 1 ? " lit" : ""}`} />
-                <rect x="-20" y="38.5" width="4" height="3.5" rx="0.6" className={`ld-win${lit >= 2 ? " lit" : ""}`} />
-                <rect x="-10" y="35" width="20" height="12" rx="2" fill="var(--ld-engine)" />
-                <rect x="-1" y="29" width="4" height="7" fill="var(--ld-engine)" />
-                <rect x="-8" y="37" width="6" height="5" rx="0.8" className={`ld-win${lit >= 3 ? " lit" : ""}`} />
-                <circle className={`ld-head${lit >= 4 ? " lit" : ""}`} cx="10.6" cy="43" r="1.1" />
-                {[-26, -16, -6, 5].map((x) => (
-                  <g key={x} transform={`translate(${x} 48)`}>
-                    <circle r="2.6" fill="var(--ld-wheel)" />
-                    <g className="ld-wheel"><rect x="-0.4" y="-2.4" width="0.8" height="4.8" fill="var(--ld-bg)" /></g>
-                  </g>
-                ))}
-              </g>
-            </svg>
-            <p key={label} className="loader-status" aria-live="polite">{label}</p>
+            <p className="loader-name">{PACK.config.person.name}</p>
+            {/* minimal (the client, Dec 12): name, a hairline bar, one quiet line; the real stage name stays for screen readers */}
             <div className="loader-bar"><div ref={bar} /></div>
             <p className="loader-meta">
+              <span key={label} className="loader-status" aria-live="polite">{label}</span>
               <span ref={pct}>0%</span>
-              <span>{load.totalBytes > 0 ? `${mb(Math.min(load.doneBytes, load.totalBytes))} / ${mb(load.totalBytes)} MB` : ""}</span>
             </p>
           </div>
         </div>

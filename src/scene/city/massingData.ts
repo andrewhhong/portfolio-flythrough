@@ -48,6 +48,9 @@ export type Building = {
   seed?: number;
   /** Pitched roof (houses): gable along the footprint's long axis. */
   gable?: boolean;
+  /** round 3: the pitched roof is HIPPED (slopes on all four sides; with `gable`), and/or has a chimney */
+  hip?: boolean;
+  chimney?: boolean;
   /**
    * Opt-in district facade skin (wall-kind code 1.5–1.9, e.g. Boston's rowhouses / warehouses; see
    * src/scene/build/bostonSkins.ts). Only read by a city material created with `districtSkins`;

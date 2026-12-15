@@ -15,14 +15,13 @@
     <style>
       #boot{position:fixed;inset:0;z-index:49;display:grid;place-items:center;padding:16px;background:#f4f1ea;color:#1f1d1a;font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
       @media (prefers-color-scheme:dark){#boot{background:#151412;color:#ece7dd}}
-      #boot div{width:100%;max-width:420px;display:grid;gap:10px}
-      #boot h1{font-size:18px;font-weight:600;margin:0 0 2px}
+      #boot div{width:100%;max-width:280px;display:grid;gap:14px}
+      #boot h1{font:italic 400 22px Georgia,"Times New Roman",serif;margin:0 0 2px}
       #boot p{margin:0;font-size:14px;opacity:.6}
-      #boot b{display:block;aspect-ratio:260/70}
-      #boot i{display:block;height:3px;border-radius:2px;background:currentColor;opacity:.15}
+            #boot i{display:block;height:1px;background:currentColor;opacity:.15}
       @media (prefers-reduced-motion:reduce){#boot{display:none}}
     </style>
-    <div id="boot" aria-hidden="true"><div><h1>Alex Example</h1><b></b><p>Loading…</p><i></i></div></div>
+    <div id="boot" aria-hidden="true"><div><h1>Alex Example</h1><i></i><p style="font-size:11px">Loading…</p></div></div>
     <script>
       (function () {
         var s = Math.min(screen.width, screen.height), coarse = matchMedia("(pointer: coarse)").matches;
@@ -32,6 +31,37 @@
         // the prerendered flight's first frame, at once (the video and its controller follow)
         if (fb && !/[?&](capture|p=)/.test(location.search)) boot.innerHTML = '<img src="/fallback/poster.webp" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">';
         else if (fb) boot.style.display = "none";
+      })();
+    </script>
+    <script>
+      // built hidden in the background from About / Projects (src/shell/tourPrefetch.ts: a speculation-rules
+      // prerender): the browser runs no animation frames until the click, so the scene's frame loop is paced by a
+      // timer instead — 30 fps while building (downloads, scene construction, texture uploads, shader warm-up),
+      // 4 fps once the opening is ready, nothing while the page in front reports input — and back to real frames
+      // at activation
+      if (document.prerendering) (function () {
+        var raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window);
+        var busy = -1e9, n = 0, timers = new Map();
+        try { new BroadcastChannel("tour-warm").onmessage = function () { busy = performance.now(); }; } catch (e) {}
+        window.requestAnimationFrame = function (cb) {
+          if (!document.prerendering) return raf(cb);
+          var id = --n, h = { t: 0, r: 0 };
+          var step = function () {
+            if (!document.prerendering) return void (h.r = raf(function (t) { timers.delete(id); cb(t); }));
+            var quiet = performance.now() - busy;
+            if (quiet < 300) return void (h.t = setTimeout(step, 320 - quiet));
+            timers.delete(id);
+            cb(performance.now());
+          };
+          h.t = setTimeout(step, performance.getEntriesByName("critical-ready").length ? 250 : 33);
+          timers.set(id, h);
+          return id;
+        };
+        window.cancelAnimationFrame = function (id) {
+          if (id >= 0) return caf(id);
+          var h = timers.get(id);
+          if (h) { clearTimeout(h.t); if (h.r) caf(h.r); timers.delete(id); }
+        };
       })();
     </script>
     <div id="root"></div>

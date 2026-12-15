@@ -5,7 +5,7 @@
  *  - Adaptive quality (Dec 1): once the DPR is already at 1 and fps still sags, drop a quality TIER:
  *    2 = full grade (MSAA, AO, DOF, 12-tap tilt-shift) + 2048 sun shadows; 1 = the "low" grade (no MSAA,
  *    low AO, softer DOF, 6-tap tilt-shift) + 1024 shadows; 0 = no post at all (no tilt-shift / grade).
- *    Tiers only go DOWN (each step recompiles the composer, so no oscillation), at most one per 5 s, and
+ *    Tiers only go DOWN (each step recompiles the composer, so no oscillation), at most one per 3 s, and
  *    never while the opening scene is still loading. `?quality=0|1|2` pins a tier (QA).
  *  - Pause: frameloop "never" while the tab is hidden or the flight section is
  *    offscreen (nothing animates, nothing renders, no battery burn).
@@ -25,10 +25,24 @@ import { globeState } from "./globe/globeState";
 
 export const MAX_DPR = Math.min(typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1, 1.5);
 
+/**
+ * Device class (perf retune, BRIEF-tour-visual-perf §5, Dec 14): phones / tablets that get the live flight, small
+ * CPUs / RAM, Save-Data and known weak GPUs (lowGpu, checked on the live context) START at tier 1 and, on touch
+ * devices, shed post effects before resolution: the fallback video catches the weakest phones, but anything in
+ * between used to fight a full composer at 1.5 DPR for two fps checks before losing a single effect.
+ */
+const nav = typeof navigator !== "undefined" ? (navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean } }) : null;
+export const TOUCH = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
+const LOW_END = !!nav && (TOUCH || (nav.deviceMemory ?? 8) <= 4 || (nav.hardwareConcurrency ?? 8) <= 4 || !!nav.connection?.saveData);
+/** Renderer strings of GPUs that can't carry the full grade at 60 fps (mobile + old integrated + software). */
+export const lowGpu = (renderer: string) => /Mali|Adreno \(TM\) [3-6]\d\d|PowerVR|Intel.*(HD|UHD) Graphics|SwiftShader|llvmpipe|Software/i.test(renderer);
+/** Minimum time between two tier steps (each recompiles the composer). */
+const TIER_GAP_MS = 3000;
+
 /** Adaptive quality tier (2 full, 1 reduced, 0 no post). */
 const pinned = typeof location !== "undefined" ? new URLSearchParams(location.search).get("quality") : null;
 export const quality = {
-  tier: (pinned === "0" || pinned === "1" || pinned === "2" ? +pinned : 2) as 0 | 1 | 2,
+  tier: (pinned === "0" || pinned === "1" || pinned === "2" ? +pinned : LOW_END ? 1 : 2) as 0 | 1 | 2,
   pinned: pinned != null,
   changedAt: 0,
   log: [] as { t: number; tier: number; dpr: number }[],
@@ -75,6 +89,15 @@ export function AdaptiveDpr() {
   const dprNow = useRef(dpr); // the monitor may hold an old onDecline: read the live value
   dprNow.current = dpr;
   useEffect(() => setDpr(dpr), [dpr, setDpr]);
+  const gl = useThree((s) => s.gl);
+  useEffect(() => {
+    // a weak GPU starts at tier 1 too (decided once, before the opening has compiled its composer)
+    if (quality.pinned || quality.tier < 2) return;
+    const g = gl.getContext();
+    const ext = g.getExtension("WEBGL_debug_renderer_info");
+    const r = String(ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER));
+    if (lowGpu(r)) setQualityTier(1);
+  }, [gl]);
   useEffect(() => {
     if (dpr === MAX_DPR || load.critical) return;
     let t = 0;
@@ -91,10 +114,12 @@ export function AdaptiveDpr() {
       bounds={() => [48, 58]}
       flipflops={4}
       onDecline={() => {
-        if (dprNow.current > 1) return set((d) => Math.max(1, +(d - 0.25).toFixed(2)));
-        // already at DPR 1: shed post / shadow cost instead (not while loading, one step per 5 s)
-        if (quality.pinned || quality.tier === 0 || !load.critical || performance.now() - quality.changedAt < 5000) return;
-        setQualityTier((quality.tier - 1) as 0 | 1, dprNow.current);
+        // shed post / shadow cost (not while loading, one step per TIER_GAP_MS); on touch devices effects go
+        // FIRST (the composer is most of a phone's frame and resolution reads better on a small screen),
+        // elsewhere once the DPR is down to 1
+        const canTier = !quality.pinned && quality.tier > 0 && load.critical && performance.now() - quality.changedAt >= TIER_GAP_MS;
+        if (canTier && (TOUCH || dprNow.current <= 1)) return setQualityTier((quality.tier - 1) as 0 | 1, dprNow.current);
+        if (dprNow.current > 1) set((d) => Math.max(1, +(d - 0.25).toFixed(2)));
       }}
       onIncline={() => set((d) => Math.min(MAX_DPR, +(d + 0.25).toFixed(2)))}
     />
@@ -107,7 +132,9 @@ export function PauseWhenHidden({ target: given }: { target?: HTMLElement | null
   useEffect(() => {
     const target = given ?? document.querySelector<HTMLElement>(".flight");
     let visible = true;
-    const apply = () => setFrameloop(!document.hidden && visible ? "always" : "never");
+    // a prerendered tour (built hidden from About, index.html) is "hidden" but must keep building
+    const shown = () => !document.hidden || (document as Document & { prerendering?: boolean }).prerendering === true;
+    const apply = () => setFrameloop(shown() && visible ? "always" : "never");
     const io = target
       ? new IntersectionObserver(([e]) => {
           visible = e.isIntersecting;

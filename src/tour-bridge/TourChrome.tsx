@@ -29,6 +29,8 @@ export function TourChrome({ mode }: { mode: TourMode }) {
     <>
       {SHELL_PAGES && <SkipToSite href={PORTFOLIO_HREF} />}
       <TopBar name={SITE_NAME} links={SITE_NAV} current="home" tone="hud" />
+      {/* the page heading for screen readers in every mode (the loader's name goes when it does) */}
+      <h1 className="sr-only">{SITE_NAME}</h1>
     </>
   );
 }

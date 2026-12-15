@@ -14,6 +14,9 @@ export const KIND = { roof: 0, masonry: 1, glass: 2 } as const;
  * decimal (1.1 brick · 1.2 stone · 1.3 concrete · 1.4 metal panel) that the city shader uses to
  * pick the facade photo + colour family; untagged walls stay 1.0 (per-building random family).
  */
+/** round 3: chimney brick (sRGB) and its dark flue cap */
+const CHIMNEY = ["#7d4a3a", "#8a5644", "#6e5a50", "#94867a"].map((c) => new Color(c));
+const CHIMNEY_CAP = new Color("#2a2624");
 export function wallKind(mat: number, tallGlass: boolean): number {
   if (mat === MAT.glass) return KIND.glass;
   if (mat === MAT.brick) return 1.1;
@@ -164,8 +167,9 @@ export function buildMassing(buildings: Building[], growth: Float32Array, includ
       }
       tris.push(t.flat());
       const par = !opts.lite && parapetOf(buildings[i], pid[i]) > 0 ? 1 : 0;
-      nv += n * 4 * (1 + 2 * par) + n + (buildings[i].gable ? 22 : 0);
-      ni += n * 6 * (1 + 2 * par) + t.length * 3 + (buildings[i].gable ? 36 : 0);
+      // gable: 4 pitched quads (both windings) + 2 end triangles; hip: 4 quads + 4 hip-end triangles; chimney: a box
+      nv += n * 4 * (1 + 2 * par) + n + (buildings[i].gable ? 22 : 0) + (buildings[i].gable && buildings[i].chimney ? 20 : 0);
+      ni += n * 6 * (1 + 2 * par) + t.length * 3 + (buildings[i].gable ? 36 : 0) + (buildings[i].gable && buildings[i].chimney ? 60 : 0);
     }
     const pos = new Float32Array(nv * 3);
     const nor = new Float32Array(nv * 3);
@@ -309,8 +313,10 @@ export function buildMassing(buildings: Building[], growth: Float32Array, includ
         };
         const slope = Math.atan2(ridge - b.h, (c1 - c0) / 2);
         const sn = Math.sin(slope), cs = Math.cos(slope);
+        // round 3: a hipped roof slopes on all four sides (the ridge shortened by half the span at each end)
+        const hip = b.hip === true ? Math.min((c1 - c0) / 2, (a1 - a0) / 2 - 0.001) : 0;
         // two pitched planes (both windings so either orientation faces out)
-        const A = P(a0, c0, b.h), B = P(a1, c0, b.h), C = P(a1, cm, ridge), D = P(a0, cm, ridge);
+        const A = P(a0, c0, b.h), B = P(a1, c0, b.h), C = P(a1 - hip, cm, ridge), D = P(a0 + hip, cm, ridge);
         const E = P(a0, c1, b.h), F = P(a1, c1, b.h);
         // skinned houses (the hometown's siding skin) show their measured shingle colour; elsewhere the
         // procedural roof tones as before
@@ -319,15 +325,52 @@ export function buildMassing(buildings: Building[], growth: Float32Array, includ
         quad(A, B, C, D, -vx * sn, cs, -vz * sn, pk);
         quad(E, F, C, D, vx * sn, cs, vz * sn, pk);
         quad(E, D, C, F, vx * sn, cs, vz * sn, pk);
-        // gable-end triangles (wall material), flush with the end walls under the rake overhang: out at
-        // the overhang they could land in a neighbour's wall plane 4 cm away and z-fight it (bugs.md #67)
-        for (const [pa, sgn] of [[a0 + o, -1], [a1 - o, 1]] as const) {
-          tx = vx; tz = vz;
-          const t0 = put(...P(pa, c0, b.h), ux * sgn, 0, uz * sgn, wall, 0, kind);
-          const t1 = put(...P(pa, c1, b.h), ux * sgn, 0, uz * sgn, wall, 0, kind);
-          const t2 = put(...P(pa, cm, ridge), ux * sgn, 0, uz * sgn, wall, 0, kind);
-          idx.set([t0, t1, t2, t0, t2, t1], w);
-          w += 6;
+        if (hip) {
+          // the hip ends: sloped roof triangles over the end walls (both windings)
+          const hs = Math.atan2(ridge - b.h, hip), hsn = Math.sin(hs), hcs = Math.cos(hs);
+          for (const [e0, e1, apex, sgn] of [[A, E, D, -1], [B, F, C, 1]] as const) {
+            tx = vx; tz = vz;
+            const nx = ux * sgn * hsn, nz = uz * sgn * hsn;
+            const t0 = put(e0[0], e0[1], e0[2], nx, hcs, nz, roof, 0, pk);
+            const t1 = put(e1[0], e1[1], e1[2], nx, hcs, nz, roof, 0, pk);
+            const t2 = put(apex[0], apex[1], apex[2], nx, hcs, nz, roof, 0, pk);
+            idx.set([t0, t1, t2, t0, t2, t1], w);
+            w += 6;
+          }
+        } else
+          // gable-end triangles (wall material), flush with the end walls under the rake overhang: out at
+          // the overhang they could land in a neighbour's wall plane 4 cm away and z-fight it (bugs.md #67)
+          for (const [pa, sgn] of [[a0 + o, -1], [a1 - o, 1]] as const) {
+            tx = vx; tz = vz;
+            const t0 = put(...P(pa, c0, b.h), ux * sgn, 0, uz * sgn, wall, 0, kind);
+            const t1 = put(...P(pa, c1, b.h), ux * sgn, 0, uz * sgn, wall, 0, kind);
+            const t2 = put(...P(pa, cm, ridge), ux * sgn, 0, uz * sgn, wall, 0, kind);
+            idx.set([t0, t1, t2, t0, t2, t1], w);
+            w += 6;
+          }
+        if (b.chimney) {
+          // round 3: a brick chimney through the roof near one end, 0.9 m square, ~1 m above the ridge
+          const ca = a0 + o + (a1 - a0) * (seed > 0.5 ? 0.22 : 0.74), cc = cm + (c1 - c0) * 0.18 * (seed > 0.25 ? 1 : -1);
+          const hw = 0.045, top = ridge + 0.09, bot = b.h;
+          const brick = CHIMNEY[Math.floor(seed * 7) % CHIMNEY.length];
+          const sides: [number, number, number, number, number, number][] = [
+            [-hw, -hw, hw, -hw, 0, -1], [hw, -hw, hw, hw, 1, 0], [hw, hw, -hw, hw, 0, 1], [-hw, hw, -hw, -hw, -1, 0],
+          ];
+          for (const [da0, dc0, da1, dc1, na, nc] of sides) {
+            const nx = ux * na + vx * nc, nz = uz * na + vz * nc;
+            tx = ux; tz = uz;
+            const p0 = P(ca + da0, cc + dc0, bot), p1 = P(ca + da1, cc + dc1, bot), p2 = P(ca + da1, cc + dc1, top), p3 = P(ca + da0, cc + dc0, top);
+            const i0 = put(p0[0], p0[1], p0[2], nx, 0, nz, brick, 0, KIND.roof);
+            const i1 = put(p1[0], p1[1], p1[2], nx, 0, nz, brick, 0, KIND.roof);
+            const i2 = put(p2[0], p2[1], p2[2], nx, 0, nz, brick, 0, KIND.roof);
+            const i3 = put(p3[0], p3[1], p3[2], nx, 0, nz, brick, 0, KIND.roof);
+            idx.set([i0, i2, i1, i0, i3, i2, i0, i1, i2, i0, i2, i3], w); // both windings (seen from any side)
+            w += 12;
+          }
+          const q = [P(ca - hw, cc - hw, top), P(ca + hw, cc - hw, top), P(ca + hw, cc + hw, top), P(ca - hw, cc + hw, top)];
+          const cap = q.map((p) => put(p[0], p[1], p[2], 0, 1, 0, CHIMNEY_CAP, 0, KIND.roof));
+          idx.set([cap[0], cap[2], cap[1], cap[0], cap[3], cap[2], cap[0], cap[1], cap[2], cap[0], cap[2], cap[3]], w);
+          w += 12;
         }
         return;
       }

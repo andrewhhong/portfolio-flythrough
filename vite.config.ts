@@ -15,9 +15,23 @@ import { LOCALE_FILES, transformBin } from "./src/pack/vite";
  * after the bundle, from the files actually emitted.
  */
 function criticalManifest(): Plugin {
+  // the opening's JS from the real chunk graph (Dec 14, code split): the entry + the FlightApp chunk and everything
+  // they import statically; name patterns broke as soon as the bundler moved shared code into new chunks
+  const criticalJs = new Set<string>();
   return {
     name: "critical-manifest",
     apply: "build",
+    writeBundle(_, bundle) {
+      const chunks = Object.values(bundle).filter((c) => c.type === "chunk");
+      const byName = new Map(chunks.map((c) => [c.fileName, c]));
+      const visit = (f: string) => {
+        if (criticalJs.has(f)) return;
+        criticalJs.add(f);
+        const c = byName.get(f);
+        if (c && c.type === "chunk") for (const i of c.imports) visit(i);
+      };
+      for (const c of chunks) if (c.isEntry || /^assets\/FlightApp-/.test(c.fileName)) visit(c.fileName);
+    },
     closeBundle() {
       const dist = "dist";
       const pats = readFileSync("scripts/critical-assets.txt", "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => new RegExp(l));
@@ -29,7 +43,7 @@ function criticalManifest(): Plugin {
           else {
             const rel = relative(dist, p).split("\\").join("/");
             // bytes on the wire: text types travel compressed (the loader counts encoded bytes)
-            if (pats.some((r) => r.test(rel))) files[rel] = /\.(js|css|json|wasm|html|bin)$/.test(rel) ? gzipSync(readFileSync(p), { level: 6 }).length : statSync(p).size;
+            if (pats.some((r) => r.test(rel)) || criticalJs.has(rel)) files[rel] = /\.(js|css|json|wasm|html|bin)$/.test(rel) ? gzipSync(readFileSync(p), { level: 6 }).length : statSync(p).size;
           }
         }
       };
@@ -48,6 +62,8 @@ function criticalManifest(): Plugin {
           if (statSync(p).isDirectory()) walk2(p);
           else {
             const rel = relative(dist, p).split("\\").join("/");
+            // an aerial JPEG with a KTX2 next to it is only the fallback (Dec 14, encode-aerials-ktx2.sh): not prefetched
+            if (rel.endsWith(".jpg") && existsSync(p.replace(/\.jpg$/, ".ktx2"))) continue;
             for (const [id, re] of Object.entries(LOCALE_FILES))
               if (re.test(rel)) {
                 locales[id] = (locales[id] ?? 0) + (/\.(json|bin)$/.test(rel) ? gzipSync(readFileSync(p), { level: 6 }).length : statSync(p).size);

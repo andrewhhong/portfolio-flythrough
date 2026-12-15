@@ -1,3 +1,5 @@
 CC0 assets (no attribution required; credited anyway):
 - Textures from ambientCG (https://ambientcg.com), CC0 1.0: Facade020A, Facade020C, Facade018A, Facade018C, Facade019A, Facade019C, Facade001, Asphalt031, PavingStones138, Grass004
-- HDRIs from Poly Haven (https://polyhaven.com), CC0 1.0: potsdamer_platz, venice_sunset
+- HDRIs from Poly Haven (https://polyhaven.com), CC0 1.0, 2K, packed as JPEG + gain-map pairs (scripts/assets/hdri-pack.py): potsdamer_platz, venice_sunset, lakeside, docklands_02, meadow_2
+
+Models (public/assets/models/*.glb): street-tree, plane-tree, open-tree, conifer-tree: original, generated procedurally by tools/blender/street_tree.py (Blender 5.3, no external assets).

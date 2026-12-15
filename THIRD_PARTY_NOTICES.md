@@ -8,7 +8,8 @@ recommends keep their own licenses.
 | Asset | Source | License |
 |---|---|---|
 | PBR textures (Facade, Asphalt031, PavingStones138, Grass004) in public/assets/tex | ambientCG, https://ambientcg.com | CC0 1.0 |
-| HDRIs (potsdamer_platz, venice_sunset) in public/assets/hdri | Poly Haven, https://polyhaven.com | CC0 1.0 |
+| HDRIs (potsdamer_platz, venice_sunset, lakeside, docklands_02, meadow_2) in public/assets/hdri | Poly Haven, https://polyhaven.com | CC0 1.0 |
+| Tree models (street-tree, plane-tree, open-tree, conifer-tree) in public/assets/models | Original, generated procedurally by tools/blender/street_tree.py (no external assets) | MIT, as the code |
 | Vehicle figurines in public/assets/figurines | Kenney "Car Kit", https://kenney.nl | CC0 1.0 |
 | Globe land rings (public/data/ne-50m-land.bin) | Natural Earth 1:50m, https://www.naturalearthdata.com | Public domain |
 | Basis Universal transcoder (public/basis) | Binomial / KhronosGroup | Apache-2.0 |

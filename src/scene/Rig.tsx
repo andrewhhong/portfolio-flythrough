@@ -2,7 +2,7 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { load, markFirstFrame } from "../loadProgress";
 import { useLayoutEffect, useMemo } from "react";
 import { Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene, Vector3 } from "three";
-import { journey, stepJourney, timeline } from "../journey";
+import { journey, journeySpeed, stepJourney, timeline } from "../journey";
 import { PACK } from "../pack/active";
 import { GLOBE_CENTER, GLOBE_RADIUS } from "../story/stage";
 import { globeQuaternion, globeSpinRate, localeAt, momentState } from "../story/globe";
@@ -17,7 +17,7 @@ import { fromPathU } from "../story/direction";
 import { cityUniforms } from "./city/cityMaterial";
 import { applyGrade } from "./Grade";
 import { applyNight } from "./night";
-import { envMaps } from "./envMaps";
+import { applyEnv, SUN_DIR, sunFor } from "./envMaps";
 import type { Sample } from "../story/timeline";
 import { dragLockedAt, stepDragLook, zoomFov, dragLook } from "./dragLook";
 import { stepGlobeSpin } from "./globe/globeSpin";
@@ -115,19 +115,21 @@ export function applySample(s: Sample, camera: PerspectiveCamera, scene: Scene) 
   // sky dome (Sky.tsx): zenith / horizon glow / low-sun halo / stars
   skyUniforms.uZenith.value.copy(s.palette.sky);
   skyUniforms.uHorizon.value.copy(s.palette.horizon);
-  skyUniforms.uSunCol.value.copy(s.palette.sun);
+  // the key light: authored, or matched to the beat's HDRI (`?sun=hdri`, envMaps.sunFor)
+  const elev = sunFor(s, _sunCol);
+  skyUniforms.uSunCol.value.copy(_sunCol);
   skyUniforms.uSunGlow.value = Math.max(0, 1 - s.palette.sunElev) * Math.min(1, s.palette.sunIntensity);
   skyUniforms.uStars.value = s.palette.stars;
   skyUniforms.uTime.value = cityUniforms.uTime.value;
-  skyUniforms.uSunDir.value.set(SUN_DIR.x, SUN_DIR.y * s.palette.sunElev, SUN_DIR.z).normalize();
-  sunElev = s.palette.sunElev;
+  skyUniforms.uSunDir.value.set(SUN_DIR.x, SUN_DIR.y * elev, SUN_DIR.z).normalize();
+  sunElev = elev;
   fog.color.copy(s.palette.fog);
   fog.near = s.palette.fogNear;
   fog.far = s.palette.fogFar;
 
   const sun = scene.getObjectByName("sun") as DirectionalLight | undefined;
   if (sun) {
-    sun.color.copy(s.palette.sun);
+    sun.color.copy(_sunCol);
     sun.intensity = s.palette.sunIntensity;
     followShadow(sun, s, camera);
   }
@@ -143,16 +145,14 @@ export function applySample(s: Sample, camera: PerspectiveCamera, scene: Scene) 
     hemi.groundColor.copy(s.palette.hemiGround);
     hemi.intensity = s.palette.hemiIntensity * 0.35; // HDRI carries the ambient now
   }
-  // dusk beats reflect the sunset HDRI; day beats the city sky
-  const dusk = s.palette.night > 0.35;
-  const env = dusk ? envMaps.dusk : envMaps.day;
-  if (env && scene.environment !== env) scene.environment = env;
+  // the beat's HDRI (per place / time of day; crossfaded on travels between two: envMaps.applyEnv)
+  applyEnv(scene, s);
   scene.environmentIntensity = s.palette.envIntensity;
   applyGrade(s);
   applyGlobeHooks(camera);
 }
 
-const SUN_DIR = new Vector3(0.38, 0.88, 0.28).normalize(); // warm afternoon key; high enough to light the avenues
+const _sunCol = new Color();
 let sunElev = 1; // palette.sunElev (sunset beats lower the sun)
 const _focus = new Vector3();
 /**
@@ -204,6 +204,7 @@ function followShadow(sun: DirectionalLight, s: Sample, camera: PerspectiveCamer
 }
 
 export { SceneEnvironment } from "./envMaps";
+import { applyHandheld } from "./cameraFeel";
 
 export function Lights() {
   const sun = useMemo(() => {
@@ -257,6 +258,8 @@ export function Rig() {
         camera.updateProjectionMatrix();
       }
     }
+    // camera feel (Dec 14): handheld drift / breathing on top of the aimed camera (cameraFeel.ts)
+    applyHandheld(camera, dt, journeySpeed());
     const o = journey.cameraOverride;
     if (o) {
       camera.position.set(...o.pos);

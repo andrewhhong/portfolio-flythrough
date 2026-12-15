@@ -12,6 +12,7 @@
 /* the bar is 44 px; the skip pill sits between the progress bar (bottom 28 px) and the captions (bottom 84 px) */
 html.has-topbar { --tour-top-inset: 44px; --ui-skip-bottom: 48px; }
 * { box-sizing: border-box; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); }
 /* mobile (Dec 1): no rubber-band / pull-to-refresh past the page ends, and whatever shows around the page (overscroll,
    a frame before the stage paints) is the scene's own tone, not a strip of page colour. --scene-bg = the median of the
@@ -119,8 +120,8 @@ html, body { overflow-anchor: none; }
 /* the ending card's exits into the portfolio (#87); the layer is click-through, the links are not */
 .info-card .info-ctas { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 2px; }
 .info-cta {
-  pointer-events: auto; display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: 99px;
-  font: 11px var(--mono); letter-spacing: 0.12em; text-transform: uppercase; text-decoration: none;
+  pointer-events: auto; display: inline-flex; align-items: center; min-height: 40px; padding: 0 16px; border-radius: 99px;
+  font: 600 14px/1 var(--sans); text-decoration: none;
   color: var(--ink); border: 1px solid rgba(246, 238, 223, 0.3); transition: border-color 0.2s ease, filter 0.2s ease;
 }
 .info-cta:hover { border-color: var(--accent); }
@@ -129,6 +130,55 @@ html, body { overflow-anchor: none; }
 .info-card .info-caption { margin: 6px 0 0; font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; color: var(--muted); }
 .info-cta:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .info-cta { transition: none; } }
+/* the ending: a LinkedIn-style profile card (round 2; round 3 polish, the client Dec 14): a solid body so the scene
+   behind doesn't compete, a cover frame from the tour, quiet type, true detail rows */
+.info-card.profile-card {
+  width: min(352px, calc(100vw - 32px)); padding: 0; overflow: hidden; text-align: left;
+  background: rgba(23, 20, 18, 0.96); backdrop-filter: blur(24px) saturate(1.1); -webkit-backdrop-filter: blur(24px) saturate(1.1);
+  border: 1px solid rgba(246, 238, 223, 0.1); border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+.profile-card .pc-banner { position: relative; height: 92px; background: linear-gradient(160deg, #39495a 0%, #5c6b73 55%, #a88a68 100%); }
+.profile-card .pc-banner img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.profile-card .pc-banner::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0) 55%, rgba(23, 20, 18, 0.35)); }
+.profile-card .pc-body { position: relative; padding: 0 20px 18px; }
+.profile-card .pc-photo {
+  position: relative; width: 84px; height: 84px; margin: -46px 0 10px; border-radius: 50%; overflow: hidden;
+  border: 3px solid #171412; background: #3a312a; display: grid; place-items: center; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+.profile-card .pc-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.profile-card .pc-photo span { font: 600 26px/1 var(--serif); color: var(--ink); }
+.profile-card h4 { margin: 0 0 2px; font-size: 1.6rem; }
+.profile-card .pc-role { margin: 0 0 2px; color: var(--ink); font-size: 0.95rem; }
+.profile-card .pc-place { margin: 0; font-size: 0.85rem; }
+.profile-card .pc-details { list-style: none; margin: 14px 0 16px; padding: 12px 0 0; border-top: 1px solid rgba(246, 238, 223, 0.1); display: grid; gap: 10px; }
+.profile-card .pc-details li { display: flex; gap: 10px; align-items: flex-start; }
+.profile-card .pc-icon {
+  flex: none; width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center;
+  background: rgba(246, 238, 223, 0.08); color: rgba(246, 238, 223, 0.78);
+}
+.profile-card .pc-details strong { display: block; font: 600 0.9rem/1.3 var(--sans); color: var(--ink); }
+.profile-card .pc-details small { display: block; font-size: 0.8rem; line-height: 1.35; color: var(--muted); }
+.pc-connect {
+  pointer-events: auto; display: flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; border-radius: 99px; background: #0a66c2; color: #fff;
+  font: 600 15px/1 var(--sans); text-decoration: none; transition: background 0.2s ease;
+}
+.pc-connect:hover { background: #004182; }
+.pc-connect .li-mark rect { fill: #fff; }
+.pc-connect .li-mark path { fill: #0a66c2; }
+.pc-connect:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.profile-card .pc-links { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 0; }
+.profile-card .pc-links .info-cta { justify-content: center; padding: 0 10px; }
+.profile-card .pc-signoff { margin: 14px 0 0; text-align: center; font: 400 12px/1.3 var(--sans); color: var(--muted); opacity: 0.85; }
+@media (max-width: 600px) {
+  .info-card.profile-card { top: 64px; right: 12px; left: 12px; width: auto; margin: 0 auto; max-width: 380px; }
+  .profile-card .pc-banner { height: 80px; }
+}
+@media (max-height: 640px) {
+  .profile-card .pc-details { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .pc-connect { transition: none; } }
 .info-card.draft { border-style: dashed; border-color: rgba(230, 173, 114, 0.5); }
 .draft-tag {
   display: inline-block; margin-top: 8px; font: 10px var(--mono); letter-spacing: 0.12em; text-transform: uppercase;
@@ -186,6 +236,8 @@ html, body { overflow-anchor: none; }
 .credits a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .credits-contact { font-family: var(--serif); font-size: 1.1rem; margin: 0 0 12px; }
 .credits-data { margin: 0; }
+/* the skip-to-portfolio pill is fixed bottom-right: the footer's last line ends above it, not under it */
+html.has-topbar .credits { padding-bottom: 104px; }
 
 /* ---- first-load screen (ui/Loader.tsx, round nov26a): the password gate's palette, a miniature train ---- */
 .loader {
@@ -203,7 +255,7 @@ html, body { overflow-anchor: none; }
 }
 .loader.leaving { opacity: 0; filter: blur(6px); pointer-events: none; }
 .loader-card { width: 100%; max-width: 420px; display: grid; gap: 10px; }
-.loader-card h1 { font-size: 18px; font-weight: 600; margin: 0 0 2px; }
+.loader-card .loader-name { font-size: 18px; font-weight: 600; margin: 0 0 2px; }
 /* tilt-shift: the diorama is sharp in a band, soft at the top and bottom */
 .loader-scene { width: 100%; height: auto; display: block; filter: saturate(1.15) contrast(1.05);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 85%, transparent 100%);
@@ -262,3 +314,12 @@ html.scroll-locked, html.scroll-locked body { overflow: hidden; }
   background: rgba(20, 19, 17, 0.72); color: #fff; font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
   cursor: pointer; opacity: 0; transform: translateY(6px); transition: opacity 0.4s ease, transform 0.4s ease; backdrop-filter: blur(6px); }
 .update-toast.on { opacity: 1; transform: none; }
+
+/* ---- minimal loader (Dec 12): name, a hairline bar, one quiet line; no diorama ---- */
+.loader-card { max-width: 280px; gap: 14px; text-align: left; }
+.loader-card .loader-name { font-family: Georgia, "Times New Roman", serif; font-style: italic; font-weight: 400; font-size: 22px; letter-spacing: 0.01em; }
+.loader-bar { height: 1px; border-radius: 0; }
+.loader-bar > div { transition: none; }
+.loader-meta { font-size: 11px; letter-spacing: 0.04em; gap: 12px; }
+.loader-meta .loader-status { font-size: 11px; min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .loader-meta .loader-status { animation: none; } }

@@ -7,11 +7,13 @@
  * direction flag.
  */
 import Lenis from "lenis";
+import { spring } from "./spring";
+import { maxSpeed, rateAt, rateTable } from "./story/motionRate";
 import { onStableHeight, stableHeight } from "./viewport";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { fromPathU, readDirection, toPathU, type Direction } from "./story/direction";
-import { load, markLocaleReady, setHolding, type Place } from "./loadProgress";
+import { load, localeBytes, markLocaleReady, setHolding, type Place } from "./loadProgress";
 import { PACK } from "./pack/active";
 import { buildTimeline, type Sample } from "./story/timeline";
 
@@ -95,12 +97,19 @@ export function releaseStaging(scope: LoadScope) {
 export const workFor = (scope: Place) => (pendingBy.get(scope) ?? 0) + (pendingBy.get(null) ?? 0) + (stagingBy.get(scope) ?? 0) + (stagingBy.get(null) ?? 0);
 export const isScopeReady = (scope: Place) => journey.loadsStarted && workFor(scope) === 0;
 
-/** Track an asset load so captures wait for it (and, with a scope, that place's readiness). */
-export function registerLoad<T>(p: Promise<T>, scope: LoadScope = null): Promise<T> {
+/**
+ * Track an asset load so captures wait for it (and, with a scope, that place's readiness).
+ * `detail` (progressive refinement, the client's addendum Dec 14): a refinement layer (life / figurines, the lake's
+ * shore shading, the globe's trip photos): captures and __ready still wait for it, but the place's readiness —
+ * and so the scroll gate in front of it — does not: the place shows as soon as its core is in, and the detail
+ * streams in on top.
+ */
+export function registerLoad<T>(p: Promise<T>, scope: LoadScope = null, opts?: { detail?: boolean }): Promise<T> {
+  const counted = !opts?.detail;
   journey.pending++;
-  bump(pendingBy, scope, 1);
+  if (counted) bump(pendingBy, scope, 1);
   journey.loadsStarted = true;
-  const done = () => void (journey.pending--, bump(pendingBy, scope, -1));
+  const done = () => void (journey.pending--, counted && bump(pendingBy, scope, -1));
   p.then(done, (e) => {
     done();
     console.error(e);
@@ -131,6 +140,31 @@ let heldFor: Place | null = null;
 const ALL_LOCALES: Place[] = [PACK.config.loading.opening, ...PACK.config.loading.order.flatMap((o) => (o.second ? [o.place, o.second] : [o.place]))];
 /** beats gated on the second half of their locale (loadProgress.ts Place; pack data: JourneyConfig.loading.beatPlace) */
 const BEAT_PLACE: Partial<Record<string, Place>> = PACK.config.loading.beatPlace ?? {};
+
+/**
+ * Each place's span of READING progress (0..1 scroll): its beats from travel start to hold end. A split locale's
+ * first half also covers its second half's beats (they mount together). For the priority scheduler (prefetch.ts)
+ * and the pass-through rule of the gate below.
+ */
+const SPANS = new Map<Place, [number, number]>();
+/** each place's OWN beats only (the gate: a split locale's first half is passed once its own beats are) */
+const OWN = new Map<Place, [number, number]>();
+timeline.beats.forEach((b, i) => {
+  if (b.locale === "globe") return;
+  const place = (BEAT_PLACE[b.id] ?? b.locale) as Place;
+  const r = timeline.ranges[i];
+  const a = fromPathU(r.travelStart, journey.direction), e = fromPathU(r.holdEnd, journey.direction);
+  const cur = SPANS.get(place);
+  SPANS.set(place, [Math.min(a, e, cur?.[0] ?? 1), Math.max(a, e, cur?.[1] ?? 0)]);
+});
+for (const [k, v] of SPANS) OWN.set(k, [...v]);
+for (const o of PACK.config.loading.order) {
+  const a = SPANS.get(o.place), b = o.second ? SPANS.get(o.second) : null;
+  if (a && b) SPANS.set(o.place, [Math.min(a[0], b[0]), Math.max(a[1], b[1])]);
+}
+export const placeSpan = (p: Place) => SPANS.get(p) ?? null;
+/** reading progress past which a reader is no longer LOOKING at `place`, only flying over it on a jump */
+const PASS_MARGIN = 0.02;
 /**
  * The furthest scroll progress the camera may go right now: 0 until the opening locale is ready (the
  * loader covers the page), then up to just before the first beat whose locale is still loading. Entering
@@ -139,8 +173,20 @@ const BEAT_PLACE: Partial<Record<string, Place>> = PACK.config.loading.beatPlace
  * locales first; there everything is waited for by the loader).
  */
 let holdSince = 0, holdLocale: Place | null = null;
-/** bugs.md #84: no hold may last longer than this; the scene shows with what's ready (the rest compiles on first draw). */
-const HOLD_MAX_MS = 20000;
+/**
+ * bugs.md #84: no hold may last longer than this; the scene shows with what's ready (the rest compiles on first
+ * draw, staged builds reveal as they land). Was 20 s; the client's addendum (Dec 14): a fast scroller should never
+ * stall, so the camera only eases to a brief stop while the place's core streams in (it is already first in the
+ * priority queue: prefetch.ts), then flies on into whatever is there.
+ */
+const HOLD_MAX_MS = 1500;
+/** ...unless the place's bytes are all in (it is only building / compiling now, usually ~1-2 s): a short wait
+ *  then beats landing on bare ground and watching the whole place pop in */
+const HOLD_BUILDING_MS = 3500;
+const bytesIn = (p: Place) => {
+  const e = localeBytes.get(p);
+  return !!e && e.total > 0 && e.done >= e.total * 0.97;
+};
 function gateP(): number {
   if (!load.gating || load.eager || journey.capture || journey.shotP != null) return 1;
   if (!load.critical) return 0;
@@ -149,14 +195,19 @@ function gateP(): number {
   for (let i = 0; i < beats.length; i++) {
     const loc = beats[i].locale === "globe" ? "globe" : (BEAT_PLACE[beats[i].id] ?? beats[i].locale);
     if (loc === "globe" || load.localeReady.has(loc)) continue;
+    // pass-through (the client's addendum, Dec 14): a reader who scrolled (or jumped) PAST this place is only flying
+    // over it on the way to where they're going (~0.5 s of camera travel): don't stop them there, show it with
+    // whatever has streamed in. Only the place they land in (or the next one they're about to enter) holds.
+    const span = OWN.get(loc);
+    if (span && journey.rawP > span[1] + PASS_MARGIN) continue;
     heldFor = loc;
     // watchdog: if the reader is actually waiting on this locale for too long, let them through
     if (load.holding === loc) {
       if (holdLocale !== loc) {
         holdLocale = loc;
         holdSince = performance.now();
-      } else if (performance.now() - holdSince > HOLD_MAX_MS) {
-        console.warn(`[load] ${loc} not ready after ${HOLD_MAX_MS / 1000} s of holding; showing it as it is`);
+      } else if (performance.now() - holdSince > (bytesIn(loc) ? HOLD_BUILDING_MS : HOLD_MAX_MS)) {
+        console.warn(`[load] ${loc} not ready after ${Math.round(performance.now() - holdSince)} ms of holding; showing it as it is`);
         markLocaleReady(loc);
         continue;
       }
@@ -169,9 +220,28 @@ function gateP(): number {
   return 1;
 }
 
+/** `?off=ease` (or prefers-reduced-motion) restores the first-order follow. */
+const EASE = typeof location !== "undefined" && !(new URLSearchParams(location.search).get("off") ?? "").split(",").includes("ease") && !(typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+let pVel = 0;
+/** At most this many frame-widths of apparent motion per second; gaps over `jump` (≈ 165 vh) are jumps. */
+const MOTION_CAP = { maxSweep: 6, jump: 0.05, catchUp: 2.5 };
+let rates: Float32Array | null = null, ratesQueued = false;
+/** The motion table (~6 ms to build): built in idle time, the cap is off until then. */
+function motionRates(): Float32Array | null {
+  if (!rates && !ratesQueued) {
+    ratesQueued = true;
+    const build = () => void (rates = rateTable(timeline));
+    if (typeof requestIdleCallback === "function") requestIdleCallback(build, { timeout: 2000 });
+    else setTimeout(build, 0);
+  }
+  return rates;
+}
+/** The camera's speed along the journey (progress per second; the spring's velocity). */
+export const journeySpeed = () => Math.abs(pVel);
+
 /** Advance damped progress and resample the timeline. Called once per frame by the rig. */
 export function stepJourney(dt: number): Sample {
-  if (journey.shotP != null) journey.p = journey.targetP = journey.shotP;
+  if (journey.shotP != null) (journey.p = journey.targetP = journey.shotP), (pVel = 0);
   else {
     // Lenis already smooths wheel input; this light damping only removes residual steps.
     // the scroll is held softly before a place that hasn't loaded yet (round nov26a): the camera waits
@@ -179,8 +249,27 @@ export function stepJourney(dt: number): Sample {
     const target = Math.min(journey.rawP, gateP());
     journey.targetP = target; // Precompile's "settled" test compares against this (bugs.md #84)
     setHolding(journey.rawP > target + 1e-4 ? heldFor : null);
-    journey.p = damp(journey.p, target, 10, Math.min(dt, 0.1));
-    if (Math.abs(journey.p - target) < 1e-5) journey.p = target;
+    if (EASE) {
+      // camera feel (Dec 14): a critically damped spring, so the camera's speed is continuous (eases into and out
+      // of every scroll) where the old first-order damp jumped straight to the scroll's speed
+      // round 2 (the client, Dec 14: "too much motion in a short amount of time"): a softer spring (11 → 8), and the
+      // camera's apparent speed is capped at MAX_SWEEP frame-widths per second (src/story/motionRate.ts), so a
+      // fast scroll through a busy stretch eases through it; jumps / long flings still close the gap promptly
+      const p0 = journey.p, h = Math.min(dt, 0.1);
+      [journey.p, pVel] = spring(journey.p, pVel, target, 8, h);
+      const gap = Math.abs(target - p0);
+      const tab = motionRates();
+      const cap = tab ? maxSpeed(rateAt(tab, toPathU(p0, journey.direction)), gap, MOTION_CAP) : Infinity;
+      if (Math.abs(pVel) > cap && h > 0) {
+        pVel = Math.sign(pVel) * cap;
+        const step = journey.p - p0;
+        if (Math.abs(step) > cap * h) journey.p = p0 + Math.sign(step) * cap * h;
+      }
+      if (Math.abs(journey.p - target) < 1e-5 && Math.abs(pVel) < 1e-4) (journey.p = target), (pVel = 0);
+    } else {
+      journey.p = damp(journey.p, target, 10, Math.min(dt, 0.1));
+      if (Math.abs(journey.p - target) < 1e-5) journey.p = target;
+    }
   }
   timeline.sample(toPathU(journey.p, journey.direction), journey.sample);
   for (const fn of journey.listeners) fn(journey.sample, journey.p);
@@ -191,6 +280,8 @@ export function stepJourney(dt: number): Sample {
 let scrollLocked = false;
 /** While the loader covers the page the story can't be scrolled (round nov26a: no landing mid-flight). */
 export function setScrollLocked(v: boolean) {
+  // the loader's first hand-off: the reader can scroll (scripts/qa/tour-warm.mjs times click → this mark)
+  if (!v && scrollLocked && typeof performance !== "undefined" && !performance.getEntriesByName("scroll-unlocked").length) performance.mark("scroll-unlocked");
   scrollLocked = v;
   if (typeof document !== "undefined") document.documentElement.classList.toggle("scroll-locked", v);
   if (v) active?.lenis.stop();

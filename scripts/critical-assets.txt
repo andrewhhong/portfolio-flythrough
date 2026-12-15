@@ -6,4 +6,4 @@
 ^assets/geometry\.worker-[^/]+\.js$
 ^basis/basis_transcoder\.(js|wasm)$
 ^assets/tex/ktx2/[^/]+\.ktx2$
-^assets/hdri/potsdamer_platz_512\.hdr\.z$
+^assets/hdri/potsdamer_platz(_gain)?\.jpg$

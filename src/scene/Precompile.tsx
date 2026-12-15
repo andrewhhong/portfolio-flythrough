@@ -336,7 +336,7 @@ const released = new WeakSet<object>();
 
 /** `counted`: the token is a buildLocale() result, which holds `staging` until revealed. Static content
  *  (base planes, surround imagery) passes false so it never releases another build's hold. */
-export function Staged({ token, name, children, counted = true }: { token: unknown; name?: string; children: ReactNode; counted?: boolean }) {
+export function Staged({ token, name, children, counted = true, onShown }: { token: unknown; name?: string; children: ReactNode; counted?: boolean; onShown?: () => void }) {
   const ref = useRef<Group>(null);
   // read renderer / scene / camera at call time: depending on their identities restarted
   // (and could cancel) the compile mid-way, leaving a locale hidden (bugs.md #37)
@@ -365,6 +365,7 @@ export function Staged({ token, name, children, counted = true }: { token: unkno
           // never leave content hidden: worst case it compiles on first draw
           if (alive) {
             setShown(true);
+            onShown?.();
             // release the "built but not yet revealed" hold (once per build result)
             if (counted && !released.has(token as object)) {
               released.add(token as object);

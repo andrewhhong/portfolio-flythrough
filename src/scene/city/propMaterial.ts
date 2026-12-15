@@ -16,6 +16,7 @@
 import { Color, Material, MeshDepthMaterial, MeshStandardMaterial, RGBADepthPacking, type Texture } from "three";
 import { cityUniforms } from "./cityMaterial";
 import { LOOK_COLORS, LOOK_SLOTS } from "./figurines";
+import { R2, R3 } from "../look";
 
 const LOOK_UNIFORM = { value: LOOK_COLORS };
 
@@ -34,6 +35,12 @@ export type PropOpts = {
   sign?: boolean;
   signAtlas?: Texture;
   signCell?: [number, number];
+  /**
+   * Round 2 (photoreal pass): trees. World-space leaf clusters break the crown into clumps (darker gaps, sunlit
+   * tips, a little hue variation) with derivative bump so the sun picks them out; fades to the mean colour once
+   * the clusters go sub-pixel. With tintMask, only the tinted (foliage) vertices; trunks stay as they are.
+   */
+  foliage?: boolean;
 };
 
 const VERT_HEAD = /* glsl */ `
@@ -54,6 +61,9 @@ attribute float aPart; attribute float aLook; uniform vec3 uLookCol[${LOOK_COLOR
 attribute float aGlow; varying float vGlow;
 #endif
 varying float vPropG;
+#ifdef PROP_FOLIAGE
+varying vec3 vFolW; varying float vFol;
+#endif
 #ifdef PROP_SIGN
 varying float vShim; varying vec2 vSignUv;
 attribute vec2 aUvOff; uniform vec2 uSignCell;
@@ -108,6 +118,20 @@ transformed = vec3(pmC * transformed.x + pmS * transformed.z, transformed.y, -pm
 #endif
 #ifdef PROP_GLOW
 vGlow = aGlow;
+#endif
+#ifdef PROP_FOLIAGE
+{
+  vec4 fw = vec4(transformed, 1.0);
+  #ifdef USE_INSTANCING
+  fw = instanceMatrix * fw;
+  #endif
+  vFolW = (modelMatrix * fw).xyz;
+  #ifdef PROP_TINTMASK
+  vFol = aTint;
+  #else
+  vFol = 1.0;
+  #endif
+}
 #endif
 #ifdef PROP_SIGN
 {
@@ -169,6 +193,8 @@ function defines(o: PropOpts) {
   if (o.grow) d.PROP_GROW = "";
   if (o.glow) d.PROP_GLOW = "";
   if (o.sign) d.PROP_SIGN = "";
+  if (o.foliage && R2) d.PROP_FOLIAGE = "";
+  if (o.foliage && R3) d.PROP_FOLIAGE_R3 = "";
   return d;
 }
 
@@ -205,6 +231,18 @@ export function createPropMaterial(o: PropOpts = {}): MeshStandardMaterial {
         #endif
         #ifdef PROP_SIGN
         varying float vShim; varying vec2 vSignUv; uniform sampler2D uSignAtlas;
+        #endif
+        #ifdef PROP_FOLIAGE
+        varying vec3 vFolW; varying float vFol;
+        float folH(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float folN(vec3 x) {
+          vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(folH(i), folH(i + vec3(1, 0, 0)), f.x), mix(folH(i + vec3(0, 1, 0)), folH(i + vec3(1, 1, 0)), f.x), f.y),
+                     mix(mix(folH(i + vec3(0, 0, 1)), folH(i + vec3(1, 0, 1)), f.x), mix(folH(i + vec3(0, 1, 1)), folH(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+        }
+        // leaf clumps (~0.5 m) over finer leaf texture (~0.15 m); world units are ~10 m
+        float folHeight(vec3 w) { return folN(w * 22.0) * 0.65 + folN(w * 61.0 + 7.3) * 0.35; }
+        float folFar;
         #endif`,
       )
       .replace(
@@ -214,6 +252,39 @@ export function createPropMaterial(o: PropOpts = {}): MeshStandardMaterial {
         if (uFade < 0.999 && propBayer(gl_FragCoord.xy) > uFade) discard; // LOD dissolve, not a pop
         #ifdef PROP_SIGN
         diffuseColor.rgb *= 0.2;
+        #endif
+        #ifdef PROP_FOLIAGE
+        folFar = smoothstep(0.35, 1.0, length(fwidth(vFolW)) * 22.0); // clumps sub-pixel → their mean
+        if (vFol > 0.5) {
+          float hF = folHeight(vFolW);
+          float shade = mix(0.55 + 0.75 * hF, 0.88, folFar);             // gaps between clumps read dark
+          float warm = folN(vFolW * 4.0 + 3.1);                           // per-crown hue drift
+          vec3 leaf = diffuseColor.rgb * shade;
+          leaf *= mix(vec3(0.92, 1.0, 0.86), vec3(1.06, 1.02, 0.86), warm); // yellower / bluer greens
+          diffuseColor.rgb = mix(diffuseColor.rgb * 0.88, leaf, 1.0 - folFar * 0.6);
+          #ifdef PROP_FOLIAGE_R3
+          // round 3: real canopy from the air is darker and less saturated than paint, and never orange
+          float fl = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+          vec3 fd = mix(vec3(fl), diffuseColor.rgb, 0.68);
+          fd.r = min(fd.r, fd.g * 0.92);
+          diffuseColor.rgb = fd * 0.84;
+          #endif
+        }
+        #endif`,
+      )
+      .replace(
+        "#include <normal_fragment_maps>",
+        `#include <normal_fragment_maps>
+        #ifdef PROP_FOLIAGE
+        if (vFol > 0.5 && folFar < 0.99) {
+          // bump from the clump height (screen derivatives, as three's bumpmap): the sun catches the clumps
+          float hB = folHeight(vFolW) * 0.02 * (1.0 - folFar);
+          vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
+          vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
+          float det = dot(sx, r1);
+          vec3 grad = sign(det) * (dFdx(hB) * r1 + dFdy(hB) * r2);
+          normal = normalize(abs(det) * normal - grad);
+        }
         #endif`,
       )
       .replace(

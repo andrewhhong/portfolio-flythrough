@@ -27,6 +27,22 @@ export type InfoCard = {
   ctas?: InfoCta[];
   /** small secondary line under the CTAs (e.g. the visible LinkedIn URL — the fallback video / stills can't be clicked) */
   caption?: string;
+  /**
+   * LinkedIn-style profile card (round 2, the client Dec 14): photo, name, role and place as the site already states
+   * them, the LinkedIn mark and a Connect button (`ctas[0]`, external); the other ctas render as secondary links.
+   * Nothing beyond the site's own copy (no connection counts etc.).
+   */
+  profile?: {
+    name: string;
+    role: string;
+    place: string;
+    photo?: string;
+    url: string;
+    /** the card's cover (a crisp frame of the tour itself, round 3) */
+    cover?: string;
+    /** LinkedIn-style detail rows: true facts only, as the site's timeline states them (packages/content) */
+    details?: { icon: "work" | "school"; title: string; sub: string }[];
+  };
   draft?: boolean;
 };
 export type InfoCredits = {

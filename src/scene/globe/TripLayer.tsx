@@ -57,6 +57,8 @@ export function TripLayer({ ball }: { ball: React.RefObject<Object3D | null> }) 
         tripUniforms.uTrips.value = t;
         tripStore.emit();
       }),
+      null,
+      { detail: true }, // every place used to wait on this shared load; the globe's trip marks refine in (Dec 14)
     );
   }, [gl]);
 

@@ -44,6 +44,9 @@ export type Palette = {
   tiltBlur?: number;
   /** Depth-of-field strength multiplier (default 1); long-lens shots lower it and lean on the tilt band. */
   dofScale?: number;
+  /** High-aerial clarity 0..1 (round 4): widens the focal plane and eases the tilt band / bokeh so real building
+   *  shapes read from altitude, while close / street beats keep the full miniature blur. */
+  aerial?: number;
   /** HDRI image-based-lighting strength. */
   envIntensity?: number;
   /** Sky dome colour at the horizon (sunset glow); defaults to the fog colour. `sky` is the zenith. */
@@ -52,6 +55,9 @@ export type Palette = {
   stars?: number;
   /** Sun elevation scale (1 = the afternoon key; lower = a low sun and long shadows). */
   sunElev?: number;
+  /** The image-based lighting for this beat (a key of src/scene/hdri-manifest.json: 2K Poly Haven HDRIs, one per
+   *  place / time of day, lazy-loaded by priority). Default: "citySunset" for dusk palettes (night > 0.35), else "cityDay". */
+  hdri?: string;
 };
 
 /** A camera pose. Position and look target are WORLD coordinates. */

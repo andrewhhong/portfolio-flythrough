@@ -238,3 +238,50 @@ comfortable size for one place.
   vertical exaggeration, as relief models do) made Edinburgh's ridge read. Water stays level.
 - **Default heights flatten landmarks.** A landmark with no `height` / `building:levels` tag comes out as a low box
   (an opera house, a cathedral). The height report shows how many defaulted; hand-build the one the shot is about.
+
+## 8. Loading, look and lens (December 2026)
+
+**Priority loading** (`src/prefetch.ts`). Every later place's downloads (its data files from
+`critical-manifest.json`, its HDRI, its code chunk) are jobs in one scheduler, ordered by distance along the reading
+path from where the reader is heading. The place under the camera always comes first; background work never starves
+it. Save-Data and 2G/3G links get one download slot and defer far-ahead places. Nothing to configure beyond each
+place's file pattern in your pack's `vite.ts` (`LOCALE_FILES`), which the build turns into the manifest.
+
+**Built hidden before the click** (`src/prerender.ts`, the shim in `index.html`). If your site has other pages, they
+can prerender the tour with Chrome's speculation rules
+(`<script type="speculationrules">{"prerender":[{"source":"list","urls":["/"],"eagerness":"immediate"}]}</script>`).
+The engine is ready for it: while prerendering, the frame loop is paced by a timer (30 fps while building, 4 fps once
+the opening is ready, paused while the page in front posts `"busy"` on `BroadcastChannel("tour-warm")`); geometry,
+HDRI decoding and the KTX2 transcoder run without real workers (Chrome defers those until activation), and the canvas
+gets its size without a ResizeObserver. On activation everything switches back. Measured on the original site: click
+to scrollable 2.8 s -> 18 ms after 20 s on the page in front. Chrome / Edge only; other browsers simply load on click.
+
+**Progressive detail.** A place draws as soon as its geometry is built (in a worker); a neutral pre-filtered environment lights it
+until its HDRI arrives (decoded in a worker), and textures stream in after the first frame, so nothing waits for the whole place.
+
+**Photoreal materials** (shader work, no extra textures: the city shader sits at the GPU's 16-sampler limit).
+Brick in running bond and ashlar stone at real scale up close; windows that reflect sky and street by angle, with
+blinds, side curtains and a few lit rooms by day; roof staining, moss and ponding; road patching, utility cuts and
+sealed cracks; leaf clumps with relief and hue drift; three tree species (`tools/blender/street_tree.py` makes the
+models: `street`, `open`, `conifer`; mix them per place with `packProps(props, { conifer })`); hipped roofs and
+chimneys on houses; aerial perspective (distance haze) and wider contact shadows. `?look=r1|r2|r3` renders the
+earlier passes on the same build for side-by-side checks.
+
+**Camera feel** (`src/story/cameraFeel.ts`). Speed caps, damped focus pulls that rack to each new subject, a calmer
+handheld drift and metrics (gaze reversals, peak angular acceleration) that the tests hold every beat to.
+
+**Per-beat lens.** A palette's `focusY` and `tiltBlur` set the tilt-shift band; `dofScale` scales the bokeh; and
+`aerial` (0..1) opens the focal plane up to 8x deeper and eases the band and bokeh so high aerial shots read as real
+places while street-level shots keep the full miniature blur (the example's two aerials use `aerial: 1`).
+`?tilt=r3` turns `aerial` off for comparison.
+
+**Closing profile card** (`ui/InfoLayer.tsx`). Give the last card a `profile`: `name`, `role`, `place`, optional
+`photo` and `cover` image (initials and a gradient without them), and `details` rows (`{ icon: "work" | "school",
+title, sub }`). `ctas[0]` is the primary button (it shows the LinkedIn mark only if it links to linkedin.com), further
+ctas sit underneath. See the example's `journey.config.ts`.
+
+**Real building shapes from open data.** Where a city publishes roofprints split at roof breaks (or a CityGML LOD2
+model), convert each roof section into its own massing record from the ground to its surveyed roof: towers then get
+their real setbacks and podiums with no new renderer code (the massing format is `NYM1`, see
+`src/scene/city/massingData.ts`). Prefer public-domain / open-licence layers and record them in
+THIRD_PARTY_NOTICES.md.

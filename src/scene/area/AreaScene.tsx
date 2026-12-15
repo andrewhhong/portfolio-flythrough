@@ -255,7 +255,7 @@ export function AreaScene({ file, look: lookIn }: { file: string; look?: Partial
       road: climbDisc(altitudeFade(groundMaterial({ id: "Asphalt031", scale: 0.6, tint: "#8d8a86", offset: 2, farFade: true })), uDisc, "vGxz"),
       foot: climbDisc(altitudeFade(groundMaterial({ id: "PavingStones138", scale: 1.6, tint: "#cfc8bb", offset: 5, farFade: true })), uDisc, "vGxz"),
       rail: altitudeFade(new MeshStandardMaterial({ color: "#5b534c", roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 })),
-      tree: climbDither(createPropMaterial({ roughness: 0.85 }), uVis),
+      tree: climbDither(createPropMaterial({ roughness: 0.85, foliage: true }), uVis),
       treeDepth: createPropDepthMaterial({}),
       people: climbDither(createPropMaterial({ look: true, tintMask: true, roughness: 0.7 }), uVis),
       peopleDepth: createPropDepthMaterial({ look: true, tintMask: true }),

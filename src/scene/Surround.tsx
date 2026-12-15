@@ -10,7 +10,8 @@
  * One transparent mesh + one 1024² texture per surround; drawn before the feathered base planes.
  */
 import { useEffect, useMemo, useState } from "react";
-import { ImageBitmapLoader, LinearFilter, MeshStandardMaterial, SRGBColorSpace, Texture } from "three";
+import { ImageBitmapLoader, LinearFilter, MeshStandardMaterial, Texture } from "three";
+import { loadAerial } from "./pbr";
 import { useThree } from "@react-three/fiber";
 import { registerLoad } from "../journey";
 import { useLoadScope } from "./loadScope";
@@ -73,14 +74,11 @@ export function Surround({ id, waterCut = false, y = -0.06, rim = 0.6, order = S
         // decode OFF the main thread (ImageBitmap), then upload while the camera is settled: a plain
         // TextureLoader image decoded + uploaded on first draw — a 198 ms frame arriving in Boston
         // (frame-time trace, Nov 25)
+        // (Dec 14: the KTX2 version when the transcoder is up: transcoded in workers, block-compressed on the GPU)
         const loader = new ImageBitmapLoader().setOptions({ imageOrientation: "flipY" });
         const bitmap = (url: string) => new Promise<ImageBitmap>((res, rej) => loader.load(url, res, undefined, rej));
-        const [img, mask] = await Promise.all([bitmap(meta.img), waterCut && meta.water ? bitmap(meta.water) : null]);
-        const tex = new Texture(img);
-        tex.flipY = false;
-        tex.colorSpace = SRGBColorSpace;
+        const [tex, mask] = await Promise.all([loadAerial(meta.img.replace(/\.jpg$/, ""), true), waterCut && meta.water ? bitmap(meta.water) : null]);
         tex.anisotropy = 4;
-        tex.needsUpdate = true;
         let water: Texture | null = null;
         // no mipmaps on the mask: at oblique angles the lower mips smeared the coastline into a wide
         // half-transparent band where the pale aerial showed over the live water

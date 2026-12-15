@@ -25,7 +25,7 @@ const P = {
   harborHigh: {
     sky: "#a9cfe6", fog: "#c5dcea", fogNear: 90, fogFar: 430,
     sun: "#fff0d4", sunIntensity: 2.5, hemiSky: "#e4f0f8", hemiGround: "#5c6a50", hemiIntensity: 0.95,
-    focusY: 0.46, tiltBlur: 0.32, envIntensity: 1.0,
+    focusY: 0.46, tiltBlur: 0.32, envIntensity: 1.0, aerial: 1, // a high aerial: a deeper focal plane, a gentler tilt band (Grade.tsx)
   },
   deskGlobe: {
     sky: "#2a2421", fog: "#2a2421", fogNear: 9000, fogFar: 40000,
@@ -40,7 +40,7 @@ const P = {
   quayHigh: {
     sky: "#9fc8e6", fog: "#c0d8ea", fogNear: 90, fogFar: 430,
     sun: "#fff0d4", sunIntensity: 2.5, hemiSky: "#e4f0f8", hemiGround: "#5c6a50", hemiIntensity: 0.95,
-    focusY: 0.46, tiltBlur: 0.32, envIntensity: 1.0,
+    focusY: 0.46, tiltBlur: 0.32, envIntensity: 1.0, aerial: 1, // a high aerial: a deeper focal plane, a gentler tilt band (Grade.tsx)
   },
   oldtownDay: {
     sky: "#a8c6de", fog: "#c4d6e4", fogNear: 60, fogFar: 520,
