@@ -11,6 +11,7 @@
 import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import { BackSide, Color, Mesh, ShaderMaterial, SphereGeometry, Vector3 } from "three";
+import { R6 } from "./look";
 
 export const skyUniforms = {
   uZenith: { value: new Color("#c3d3dc") },
@@ -42,7 +43,11 @@ void main() {
   // warm halo toward the sun's azimuth (low sun): strongest near the horizon
   vec3 sd = normalize(vec3(uSunDir.x, 0.0, uSunDir.z));
   float az = max(0.0, dot(normalize(vec3(d.x, 0.0, d.z)), sd));
-  col += uSunCol * uSunGlow * pow(az, 6.0) * (1.0 - smoothstep(0.0, 0.3, el)) * 0.4;
+  col += uSunCol * uSunGlow * pow(az, 6.0) * (1.0 - smoothstep(0.0, 0.3, el)) * 0.4;${R6 ? `
+  // round 6: daylight forward scatter: the sky brightens toward the sun's side, and a pale band hugs the horizon
+  float day = smoothstep(0.25, 0.55, dot(uZenith, vec3(0.333)));
+  col += vec3(1.0, 0.97, 0.9) * 0.1 * day * pow(az, 3.0) * (1.0 - smoothstep(0.0, 0.4, el));
+  col = mix(col, col * 1.06 + 0.035, day * exp(-abs(el) * 22.0));` : ""}
   // stars: one candidate per cell of a lat-long grid, sparse, tiny, faint twinkle; none in the haze
   if (uStars > 0.001) {
     vec2 g = vec2(atan(d.z, d.x) * 140.0, asin(clamp(d.y, -1.0, 1.0)) * 140.0);

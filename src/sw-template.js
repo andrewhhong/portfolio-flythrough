@@ -2,7 +2,7 @@
  * Written to dist/sw.js by the vite plugin with __BUILD__ replaced (so every deploy ships a byte-different
  * worker, which the browser installs and activates at once).
  *  - hashed bundles (/assets/*-<hash>.*): cache-first, kept across builds (content-addressed, never stale);
- *  - big unhashed files (/data, /basis, /assets/{tex,hdri,figurines}): cache-first in a cache named after the
+ *  - big unhashed files (/data, /basis, /assets/{tex,hdri,figurines}, /fallback/frames): cache-first in a cache named after the
  *    CURRENT build, which the worker reads from /version.json at every page load (one small no-store request,
  *    in parallel with the HTML) — when it changes, the old data caches are deleted before anything is served;
  *  - never touched: pages / navigations (always fresh from the network), /__login, /__logout,
@@ -13,7 +13,7 @@ const STATIC = "static-v1";
 // paths are matched relative to the worker's scope, so the site also works under a sub-path (e.g. GitHub Pages)
 const SCOPE = new URL(self.registration.scope).pathname; // "/" or "/portfolio-flythrough/"
 const HASHED = /^assets\/.+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/;
-const DATA = /^(?:data|basis|assets\/(?:tex|hdri|figurines))\//;
+const DATA = /^(?:data|basis|assets\/(?:tex|hdri|figurines)|fallback\/frames)\//; // + round 10: the phone scrub's segments
 
 let buildP = null;
 async function currentBuild() {

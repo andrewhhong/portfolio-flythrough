@@ -12,6 +12,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { ImageBitmapLoader, LinearFilter, MeshStandardMaterial, Texture } from "three";
 import { loadAerial } from "./pbr";
+import { R5 } from "./look";
+import { BORDERS_R9 } from "./borderLook";
 import { useThree } from "@react-three/fiber";
 import { registerLoad } from "../journey";
 import { useLoadScope } from "./loadScope";
@@ -28,7 +30,7 @@ export const loadSurroundMeta = (): Promise<Record<string, Meta>> => loadMeta();
 export const groundUniforms = { uAltFade: { value: 1 } };
 
 /**
- * Fade a patch's flat ground out at altitude (the client, Nov 25: the the far city dive showed the patch as a
+ * Fade a patch's flat ground out at altitude (the client, Nov 25: the far city dive showed the patch as a
  * flat tan map pasted on the globe): from the dive the whole area is the same USGS aerial as its
  * surround, and the miniature ground fades in as the camera comes down. Set renderOrder ≥ FEATHER_ORDER.
  */
@@ -99,6 +101,7 @@ export function Surround({ id, waterCut = false, y = -0.06, rim = 0.6, order = S
     const f = (v: number) => v.toFixed(3);
     const [ix0, iz0, ix1, iz1] = meta.inner;
     const sizeZ = meta.sizeZ ?? meta.size;
+    const dilate = BORDERS_R9 && under; // round 9 B: only the surrounds laid under a detailed patch (and the near layer, `edge`)
     m.onBeforeCompile = (s) => {
       if (water) s.uniforms.uWater = { value: water };
       s.fragmentShader = s.fragmentShader
@@ -123,16 +126,61 @@ export function Surround({ id, waterCut = false, y = -0.06, rim = 0.6, order = S
             }
             // aerial water (mask from scripts/osm/surround.mjs: colour + smoothness, large bodies only)
             // → transparent, so the live water plane shows with correct coastlines
-            ${water ? "a *= 1.0 - smoothstep(0.3, 0.6, texture2D(uWater, vMapUv).r);" : ""}
+            ${water ? (dilate ? `{
+              // round 9 B: over the detailed patch (its own OSM coast, water and riprap) the coarse mask's fringe (10-20 m
+              // pixels, bilinear) let the aerial's bright shore pixels (sand, ice, breakwaters) paint pale slabs and halos
+              // over the live water, stair-stepped along the shore. There the cut is dilated (max of a ring of taps, a low
+              // threshold): the aerial stays under the OSM land only, and the patch's own coastline is the one that shows
+              float wm = texture2D(uWater, vMapUv).r;
+              vec2 wt = 1.6 / vec2(textureSize(uWater, 0));
+              float wd = wm;
+              for (int k = 0; k < 8; k++) {
+                float an = float(k) * 0.7854;
+                wd = max(wd, texture2D(uWater, vMapUv + vec2(cos(an), sin(an)) * wt).r);
+              }
+              // the near layer (edge) keeps the plain cut: dilating it bared the coarse aerial below, a pale strip
+              float inP = ${edge ? "0.0" : "1.0 - smoothstep(-8.0, 6.0, dIn)"};
+              a *= 1.0 - mix(smoothstep(0.3, 0.6, wm), smoothstep(0.06, 0.3, wd), inP);${edge ? `
+              // the sharper near layer (the Charles at North Station: "the river edge is a hard light line"): the pale
+              // aerial no longer runs straight into the water; a dark, wet, noise-broken stone / mud foot along the cut
+              float rn = 0.5 + 0.25 * sin(xz.x * 3.1 + 2.0 * sin(xz.y * 2.3)) + 0.25 * sin(xz.y * 2.7 + 2.0 * sin(xz.x * 1.9));
+              float rim = smoothstep(0.0, 0.08 + 0.06 * rn, wm) * smoothstep(0.02, 0.2, wd);
+              // and a wider bank (~10 texels): the aerial's pale concrete / bare-ground pixels there (the Charlestown
+              // bank under the Zakim) are pulled to a weathered seawall-and-scrub tone, noise-broken, so the river
+              // has a darker, irregular edge instead of a light line
+              float wb = wd;
+              for (int k = 0; k < 8; k++) {
+                float an = float(k) * 0.7854 + 0.39;
+                wb = max(wb, texture2D(uWater, vMapUv + vec2(cos(an), sin(an)) * wt * 3.0).r);
+                wb = max(wb, 0.8 * texture2D(uWater, vMapUv + vec2(cos(an), sin(an)) * wt * 6.0).r);
+              }
+              float bank = smoothstep(0.03, 0.25, wb) * (0.6 + 0.4 * rn);
+              float pale = smoothstep(0.26, 0.5, dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)));
+              vec3 scrub = mix(vec3(0.2, 0.19, 0.17), vec3(0.16, 0.18, 0.12), smoothstep(0.4, 0.7, rn));
+              diffuseColor.rgb = mix(diffuseColor.rgb, scrub, bank * pale * 0.85);
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.085, 0.08, 0.07) * (0.8 + 0.4 * rn), rim * 0.8);` : ""}
+            }` : "a *= 1.0 - smoothstep(0.3, 0.6, texture2D(uWater, vMapUv).r);") : ""}
             ${cut ? `a *= smoothstep(${f(-cut[3])}, ${f(cut[3])}, ${f(cut[0])} * xz.x + ${f(cut[1])} * xz.y - ${f(cut[2])});` : ""}
             // toy-miniature grade: a touch brighter and more saturated than the raw aerial
             float l = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-            diffuseColor.rgb = mix(vec3(l), diffuseColor.rgb, 1.3) * ${f(gain)}; // aerials are bright from above: sit under the miniature's palette
+            diffuseColor.rgb = mix(vec3(l), diffuseColor.rgb, 1.3) * ${f(gain)}; // aerials are bright from above: sit under the miniature's palette${R5 ? `
+            {
+              // round 5: the saturation lift turned grey urban ground (roads, roofs, lots) khaki / olive. Neutralise
+              // the tan-to-olive band only (red ≈ green, both above blue): vegetation (green > red), water and red
+              // roofs keep their colour
+              vec3 c = diffuseColor.rgb;
+              float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+              float hue = degrees(atan(1.732 * (c.g - c.b), 2.0 * c.r - c.g - c.b));  // 0 red · 60 yellow · 120 green
+              float sat = (mx - mn) / max(mx, 1e-4);
+              float khaki = smoothstep(32.0, 42.0, hue) * smoothstep(82.0, 70.0, hue) * smoothstep(0.75, 0.5, sat) * step(1e-4, mx - mn);
+              float cl = dot(c, vec3(0.299, 0.587, 0.114));
+              diffuseColor.rgb = mix(c, vec3(cl) * vec3(0.99, 1.0, 1.03), 0.75 * khaki);
+            }` : ""}
             diffuseColor.a = a;
           }`,
         );
     };
-    m.customProgramCacheKey = () => `surround-${id}-${water ? 1 : 0}-${rim}-${cut?.join(",") ?? ""}-${under ? 1 : 0}-${edge ?? ""}-${bias}`;
+    m.customProgramCacheKey = () => `surround-${R5 ? "r5-" : ""}${dilate ? "b9-" : ""}${id}-${water ? 1 : 0}-${rim}-${cut?.join(",") ?? ""}-${under ? 1 : 0}-${edge ?? ""}-${bias}`;
     return m;
   }, [state, id, waterCut, rim, cut?.join(","), under, edge, bias]);
   useEffect(() => () => mat?.dispose(), [mat]);

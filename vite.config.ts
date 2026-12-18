@@ -79,7 +79,7 @@ function criticalManifest(): Plugin {
 }
 
 /**
- * dist/data/*.bin → *.bin.z (nov29 #94): the edge compresses text types only, so binary data travelled raw
+ * dist/data/*.bin → *.bin.z, dist/assets/models/*.glb → *.glb.z (nov29 #94, round 8): the edge compresses text types only, so binary data travelled raw
  * (~1.5 MB of one locale hop). Each .bin ships gzip-precompressed instead (the plain file is removed so a
  * missed fetch site fails loudly); src/scene/binData.ts requests the .z and inflates it. Runs before the
  * manifest, which then counts the .z files at their real (already compressed) size.
@@ -96,6 +96,16 @@ function precompressBins(): Plugin {
         let buf = readFileSync(p);
         buf = Buffer.from(transformBin(f, buf)); // pack-specific packing (src/pack/vite.ts)
         writeFileSync(`${p}.z`, gzipSync(buf, { level: 9 }));
+        unlinkSync(p);
+      }
+      // round 8: the GLB models too. The edge serves model/gltf-binary raw (checked on the live site: no
+      // content-encoding), so the six heroes travelled as 6.7 MB where gzip makes them ~1.6 MB; at 9 Mbps that
+      // was ~5 s of the link the next place's data was waiting on. Same scheme: <name>.glb.z, inflated in the page.
+      const models = join("dist", "assets", "models");
+      for (const f of existsSync(models) ? readdirSync(models) : []) {
+        if (!f.endsWith(".glb")) continue;
+        const p = join(models, f);
+        writeFileSync(`${p}.z`, gzipSync(readFileSync(p), { level: 9 }));
         unlinkSync(p);
       }
     },

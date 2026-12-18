@@ -12,7 +12,9 @@
  */
 import { DoubleSide, FrontSide, MeshDepthMaterial, MeshStandardMaterial, RGBADepthPacking } from "three";
 import { pbr } from "../pbr";
-import { R2, R2_DEFINE, R3, R3_DEFINE } from "../look";
+import { withSeedBias } from "../depthBias";
+import { R11, R11_DEFINE, R2, R2_DEFINE, R3, R3_DEFINE, R5, R5_DEFINE, R6, R7, R7_DEFINE, R9, R9_DEFINE } from "../look";
+import { GLASS_ALPHA, reflectOn } from "../reflectMarks";
 
 export const cityUniforms = {
   uP: { value: 0 },
@@ -20,6 +22,8 @@ export const cityUniforms = {
   uNight: { value: 0 },
   /** Seconds; drives ambient life (traffic, pedestrians, sign shimmer). Paused off-screen. */
   uTime: { value: 0 },
+  /** round 6: 1 once the screen-space reflection is compiled and running (Grade.tsx): water / glass mark the frame's alpha for it */
+  uReflect: reflectOn,
 };
 
 /** Facade sets: [day colour + normal, night colour | null, tile size in units]. */
@@ -60,7 +64,15 @@ const VARIETY = `
     if (mstyle > 0) {
       float lum = dot(fDay, vec3(0.333));
       vec3 avg = fset == 0 ? textureLod(uDay0, fuv, 7.0).rgb : fset == 1 ? textureLod(uDay1, fuv, 7.0).rgb : textureLod(uDay2, fuv, 7.0).rgb;
+      #if R9
+      // round 9 (E): the photo's own windows (about a sixth of its tile) ghosted through the mip-7 mean as dark
+      // blocks between the procedural windows: two window grids at once read as stacked cubes. Normalise by
+      // a window-sized local mean (mip 3) so only the brick / stone grain under it survives.
+      vec3 avgL = fset == 0 ? textureLod(uDay0, fuv, 3.0).rgb : fset == 1 ? textureLod(uDay1, fuv, 3.0).rgb : textureLod(uDay2, fuv, 3.0).rgb;
+      float grain = mix(1.0, clamp(lum / max(dot(avgL, vec3(0.333)), 0.03), 0.75, 1.25), 0.55);
+      #else
       float grain = mix(1.0, clamp(lum / max(dot(avg, vec3(0.333)), 0.03), 0.6, 1.4), 0.6); // real brick / stone texture, not paint
+      #endif
       vec3 base = fset == 0 ? vec3(0.36, 0.24, 0.2) : fset == 1 ? vec3(0.46, 0.38, 0.31) : vec3(0.6, 0.58, 0.54); // weathered, not toy-bright
       vec3 wallC = base * fam * mix(vec3(1.0), tint * 1.55, 0.15) * grain;
       wallC *= 0.92 + 0.16 * rdSoot(vFac.x, vY, vTop, sd); // soot streaks under sills / weathering
@@ -78,6 +90,17 @@ const VARIETY = `
       float by = smoothstep(y0 - aa.y, y0 + aa.y, f.y) * smoothstep(y0 + wh + aa.y, y0 + wh - aa.y, f.y);
       float win = bx * by;
       vec3 c = wallC;
+      #if R7
+      // round 7: the opening is recessed (deeper reveals on the Gothic stone); its sill stands proud of the wall
+      float r7J = 0.0, r7Sh = 0.0, r7Sill = 0.0;
+      if (far < 0.98) {
+        vec2 cs = vec2(bay, mstyle == 2 ? flH * 2.0 : flH);
+        r7Sh = r7Recess(f, vec2(0.5, y0 + wh * 0.5), vec2(ww * 0.5, wh * 0.5), cs, aa, mstyle == 2 ? 0.045 : 0.032, r7J);
+        if (mstyle != 2) r7Sill = r7Ledge(f, vec2(0.5, y0 - 0.03), vec2(ww * 0.5 + 0.03, 0.03), cs, aa, 0.014);
+        r7J *= 1.0 - far; r7Sh *= 1.0 - far; r7Sill *= 1.0 - far; r7K *= 1.0 - far;
+        win *= 1.0 - r7J; // the reveal is wall, not glass
+      }
+      #endif
       if (mstyle == 2) {
         // pointed lancet head: the window narrows over its top quarter; a central mullion
         float head = clamp((f.y - (y0 + wh * 0.75)) / (wh * 0.25), 0.0, 1.0);
@@ -149,6 +172,11 @@ const VARIETY = `
         #endif
       }
       #endif
+      #if R7
+      c *= 1.0 - 0.6 * r7Sh;                // the head / jamb's shadow on the inset glass
+      c *= 1.0 - 0.45 * r7Sill * (1.0 - win); // the sill's shadow on the wall
+      c = mix(c, c * 0.9, r7J);              // the reveal: a little darker (its own normal lights it)
+      #endif
       // plinth: the ground storey in darker, coursed stone on stone buildings / some brick ones
       float plinthH = flH * (1.0 + step(0.7, fract(sd * 5.3)));
       float plinth = step(vY, plinthH) * step(0.4, fract(sd * 7.9) + float(fset == 2) * 0.4);
@@ -161,12 +189,16 @@ const VARIETY = `
       c = mix(c, trim, cap * 0.9);
       // sub-pixel bays: the facade's mean colour, no crawling
       vec3 mean = mix(wallC, glassC, ww * wh * (mstyle == 2 ? 0.7 : 1.0));
+      #if R7
+      mean *= 1.0 - 0.08 * step(0.03, r7S.z); // sunlit walls: the recesses' shade in the average
+      #endif
       diffuseColor.rgb = mix(c, mean, far);
       winMask = mix(win, ww * wh * 0.6, far) * (1.0 - cap);
       #if R2
       winMask *= 1.0 - blindK;
       #endif
       lit = win * step(0.66, cityHash(vec3(floor(g), sd * 37.0))); // ~a third of offices lit, not every window
+      litCell = floor(g); litWin = mix(win, ww * wh, far); litFar = far;
       lit = mix(winMask * 0.45, lit, 1.0 - far);
     }
   }`;
@@ -387,14 +419,36 @@ const DISTRICT = `
       }
       cover = 0.22;
     }
+    #if R7
+    // round 7: recessed openings on the rowhouse / tenement / house fronts (see r7Recess)
+    float r7Sh = 0.0;
+    if ((hint == 5 || hint == 9 || hint == 10) && far < 0.98 && win > 0.0) {
+      float jj = 0.0;
+      if (hint == 10) {
+        vec2 hc = vec2(fract(vFac.x / (0.34 + 0.08 * fract(sd * 2.7)) + fract(sd * 3.3)), fract(vY / 0.29));
+        vec2 ha = max(fwidth(vec2(vFac.x / (0.34 + 0.08 * fract(sd * 2.7)), vY / 0.29)), vec2(1e-4));
+        r7Sh = r7Recess(hc, vec2(0.5, 0.56), vec2(0.046 / (0.34 + 0.08 * fract(sd * 2.7)), 0.23), vec2(0.34 + 0.08 * fract(sd * 2.7), 0.29), ha, 0.012, jj);
+      } else {
+        float wwR = hint == 5 ? 0.19 : (nb > 2.5 ? 0.22 : 0.25), y0R = hint == 5 ? 0.2 : 0.24, y1R = hint == 5 ? 0.82 : 0.8;
+        r7Sh = r7Recess(vec2(bu, fy), vec2(0.5, (y0R + y1R) * 0.5), vec2(wwR, (y1R - y0R) * 0.5), vec2(modW / nb, flH), vec2(ax, ay), 0.03, jj);
+      }
+      jj *= 1.0 - far; r7Sh *= 1.0 - far; r7K *= 1.0 - far;
+      win *= 1.0 - jj;
+      c = mix(c, wallC * 0.9, jj);
+    }
+    #endif
     // gable-end triangles (above the wall top; their facade coordinate doesn't run along the wall): plain wall
     float gableEnd = step(vTop + 0.002, vY);
     win *= 1.0 - gableEnd; c = mix(c, wallC, gableEnd); bowN *= 1.0 - gableEnd;
     c = mix(c, glassC, win);
+    #if R7
+    c *= 1.0 - 0.6 * r7Sh * (1.0 - gableEnd);
+    #endif
     vec3 meanC = mix(wallC, glassC, cover);
     diffuseColor.rgb = mix(c, meanC, far);
     winMask = mix(win, cover * 0.6, far);
     lit = win * step(0.62, cityHash(vec3(mi * 7.0 + floor(sx), fl, sd * 37.0)));
+    litCell = vec2(mi * 7.0 + floor(sx), fl); litWin = mix(win, cover, far); litFar = far;
     lit = mix(winMask * 0.4, lit, 1.0 - far);
     #undef dBand
   }`;
@@ -409,6 +463,12 @@ export function createCityMaterial(
     /** No ground-floor shops where world z < this (e.g. the school campus north of downtown Boston). */
     storefrontMinZ?: number;
     /**
+     * Round 7b (the client, Dec 16: a campus building wore NYC shopfronts): ground-floor shops only inside these world xz
+     * rects ([x0, z0, x1, z1]: the region's real retail districts). Outside NYC, campus / residential / civic
+     * buildings get none. Unset: no limit (NYC).
+     */
+    storefrontRects?: [number, number, number, number][];
+    /**
      * Individualised masonry (the client, Nov 25: the college town read as repeated/samey). Each building gets one
      * of three facade styles: the facade photo, a procedural punched-window grid, or collegiate-Gothic
      * bays (stone). Each has its own bay width, window proportions, floor height, sills, string courses,
@@ -422,11 +482,15 @@ export function createCityMaterial(
   } = {},
 ) {
   const msets = opts.masonrySets ?? [0, 1, 2];
+  const shopRects = opts.storefrontRects && R7
+    ? " && (" + (opts.storefrontRects.map(([x0, z0, x1, z1]) => `(vWxz.x > ${x0.toFixed(1)} && vWxz.x < ${x1.toFixed(1)} && vWxz.y > ${z0.toFixed(1)} && vWxz.y < ${z1.toFixed(1)})`).join(" || ") || "false") + ")"
+    : "";
   const variety = opts.variety ?? true;
   const district = !!opts.districtSkins;
   const mMax = district ? "1.98" : "1.5"; // masonry kind range (district skins add 1.5–1.9, and 1.96: the suburban house)
   const pickSet = msets.map((v, i) => `${i ? "else " : ""}if (mi == ${i}) fset = ${v};`).join(" ");
   const m = new MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0, side: opts.doubleSided ? DoubleSide : FrontSide });
+  if (R7) m.userData.seedBias = true;
   const practical = (opts.practicalFloor ?? -99).toFixed(1);
   const floorH = (opts.floorH ?? 0.36).toFixed(3);
   const tex = {
@@ -469,13 +533,16 @@ export function createCityMaterial(
         vWxz = (modelMatrix * vec4(transformed, 1.0)).xz;
         vPitch = 1.0 - abs(objectNormal.y); // > 0 on pitched roof planes`,
       );
+    // round 8: a fixed depth bias per building (../depthBias.ts): coplanar roofs / facades of two buildings stop z-fighting
+    if (R7) shader.vertexShader = withSeedBias(shader.vertexShader, "aFac.z + aBld.w * 0.0731"); // seed + top: a building's parts of different heights too
     shader.fragmentShader = shader.fragmentShader
       .replace(
         "#include <common>",
         `#include <common>
-        ${R2_DEFINE}${R3_DEFINE}
-        uniform float uNight;
+        ${R2_DEFINE}${R3_DEFINE}${R5_DEFINE}${R7_DEFINE}${R9_DEFINE}${R11_DEFINE}
+        uniform float uNight;${R6 ? " uniform float uReflect;" : ""}
         uniform sampler2D uDay0, uNrm0, uNgt0, uDay1, uNrm1, uNgt1, uDay2, uNrm2, uNgt2, uDay3, uNrm3, uRoof; // at the 16-unit sampler limit with env + shadow maps: no more textures here
+        vec2 litCell = vec2(0.0); float litWin = 0.0, litFar = 0.0, litKeep = 0.0; // round 7 night windows: the lit grid cell, its glass, sub-pixel
         float brickK = 0.0, brickJ = 0.0; // round 2: near-range brick weight / mortar (colour pass → normal pass)
         varying vec3 vFac; varying float vY; varying float vTop; varying float vG;
         varying vec3 vTanV; varying vec3 vUpV; varying vec2 vWxz; varying float vPitch;
@@ -520,6 +587,90 @@ export function createCityMaterial(
           return c;
         }
         #endif
+        #if R5
+        // round 5: roofs as an oblique aerial photo shows them. The measured (orthophoto) colours already carry
+        // the sun once, so lit again they read near-white; real flat roofs are mostly mid greys with a few dark
+        // (EPDM / tar) and a few bright (white TPO) ones, dirtier toward drains, with rooftop-unit shadows.
+        vec3 roofR5(vec3 c, vec2 xz, float sd, float pitch, bool measured) {
+          float l = dot(c, vec3(0.299, 0.587, 0.114));
+          c *= (measured ? 0.74 : 0.78) / (1.0 + 1.1 * max(l - 0.25, 0.0)); // highlight roll-off (no paper-white roofs)
+          float pick = fract(sd * 12.71);
+          if (!measured && pitch < 0.05) c *= pick < 0.22 ? 0.55 : pick < 0.8 ? 0.85 + 0.2 * fract(sd * 3.3) : 1.12; // dark membrane · grey · white
+          float dirt = rwN(xz * 0.9 + sd * 13.0) * 0.6 + rwN(xz * 3.7 + sd * 5.0) * 0.4;
+          c *= 0.8 + 0.3 * dirt;                                   // uneven grime / ponding at 2–10 m
+          c = mix(c, vec3(dot(c, vec3(0.333))) * vec3(1.0, 0.98, 0.95), 0.25); // weathered membranes lose their tint
+          return c;
+        }
+        #endif
+        #if R7
+        // round 7 facade relief: windows are real openings. The view ray and the sun in facade coordinates (along the
+        // wall, up, out of the wall); an opening recessed D into the wall shows its reveal (jamb / head / sill faces,
+        // with their own normals, lit by the sun like any surface) where the ray hits the reveal before the glass, and
+        // the head and the sunward jamb cast a shadow onto the inset glass. Ledges (sills) shadow the wall below them.
+        vec3 r7V = vec3(0.0, 0.0, -1.0), r7S = vec3(0.0, 0.0, -1.0);
+        vec3 r7N = vec3(0.0); float r7K = 0.0;
+        float r7Blk = 0.5, r7Blk2 = 0.5; // round 7b (B4): the curtain-wall panel group's deflection (0..1, two axes)
+        float r7Box(vec2 p, vec2 c, vec2 hw, vec2 a) { vec2 d = hw - abs(p - c); return clamp(d.x / a.x + 0.5, 0.0, 1.0) * clamp(d.y / a.y + 0.5, 0.0, 1.0); }
+        // an opening [c ± hw] (cell coords) recessed D (units) in cells of s (units); a = AA width (cell units).
+        // Returns the glass's shadow (0..1); jamb = where the reveal shows (and r7N / r7K take its normal)
+        float r7Recess(vec2 f, vec2 c, vec2 hw, vec2 s, vec2 a, float D, out float jamb) {
+          vec2 pv = f + r7V.xy * D / max(-r7V.z, 0.25) / s;
+          float w = r7Box(f, c, hw, a);
+          float g = r7Box(pv, c, hw, a);
+          jamb = w * (1.0 - g);
+          float sh = 0.0;
+          if (r7S.z > 0.03) sh = w * g * (1.0 - r7Box(pv + r7S.xy * D / max(r7S.z, 0.2) / s, c, hw, a));
+          // the reveal occludes the sky: the glass darkens toward the head and jambs whatever the sun does
+          vec2 e = (hw - abs(pv - c)) * s;
+          float occ = 1.0 - smoothstep(0.0, D * 3.0, min(e.x, e.y * 1.4));
+          sh = max(sh, w * g * occ * 0.7);
+          vec2 ex = (abs(pv - c) - hw) / max(hw, vec2(1e-3));
+          r7N = ex.x > ex.y ? vec3(-sign(pv.x - c.x), 0.0, 0.35) : vec3(0.0, -sign(pv.y - c.y), 0.35);
+          r7K = max(r7K, jamb);
+          return sh;
+        }
+        // round 7 (A2): rooftop clutter on flat roofs, painted (no geometry, no draw calls): per 1.6-unit world cell,
+        // maybe an HVAC unit / bulkhead (a galvanised box, a darker rim, its shadow cast along the sun: sw = the sun's
+        // world xz per unit of height), and per 0.7-unit cell maybe a vent or skylight. Sub-pixel: the cell's mean.
+        float r7Hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        vec3 roofKit(vec3 c, vec2 xz, float sd, float pitch, vec2 sw) {
+          if (pitch > 0.05) return c;
+          float px = length(fwidth(xz));
+          float vis = 1.0 - smoothstep(0.06, 0.22, px);
+          float busy = 0.35 + 0.5 * fract(sd * 23.7); // some roofs cluttered, some bare
+          vec2 cell = floor(xz / 1.6), f = xz - cell * 1.6;
+          float h1 = r7Hash(cell + sd), h2 = r7Hash(cell + sd + 3.1), h3 = r7Hash(cell + sd + 7.7);
+          vec2 hw = vec2(0.16 + 0.3 * h2, 0.13 + 0.22 * h3);
+          if (h3 > 0.8) hw = vec2(0.18, 0.18) + 0.08 * h1; // squarer stair / elevator bulkheads
+          vec2 ctr = vec2(0.5) + vec2(h2, h1) * 0.6;
+          float ht = 0.15 + 0.3 * h1;
+          float on = step(h1, busy);
+          float a = max(px, 1e-3);
+          vec2 d = hw - abs(f - ctr);
+          float box = on * clamp(min(d.x, d.y) / a + 0.5, 0.0, 1.0);
+          vec2 ds = hw - abs(f + sw * ht - ctr);
+          float shadow = on * clamp(min(ds.x, ds.y) / a + 0.5, 0.0, 1.0) * (1.0 - box);
+          float rim = box * (1.0 - clamp((min(d.x, d.y) - 0.025) / a + 0.5, 0.0, 1.0));
+          vec3 unit = mix(vec3(0.62, 0.63, 0.64), vec3(0.5, 0.48, 0.44), step(0.6, h2)) * (0.92 + 0.16 * r7Hash(cell * 1.3));
+          // small vents / skylights / drains
+          vec2 c2 = floor(xz / 0.7), f2 = xz - c2 * 0.7;
+          float g = r7Hash(c2 + sd * 2.0);
+          float sm = step(g, 0.3 * busy) * clamp((0.045 - length(f2 - 0.35)) / a + 0.5, 0.0, 1.0);
+          vec3 o = mix(c, unit, box);
+          o = mix(o, o * 0.55, rim * 0.6);
+          o *= 1.0 - 0.62 * shadow;
+          o = mix(o, g < 0.12 ? vec3(0.3, 0.36, 0.4) : vec3(0.18), sm);
+          // the mean: ~busy x (box area) lighter, a little shadow
+          vec3 mean = c * (1.0 - 0.12 * busy) + 0.08 * busy * unit;
+          return mix(mean, o, vis);
+        }
+        // the wall's shadow under a ledge [c ± hw] standing P (units) proud of it
+        float r7Ledge(vec2 f, vec2 c, vec2 hw, vec2 s, vec2 a, float P) {
+          if (r7S.z <= 0.03) return 0.0;
+          vec2 so = r7S.xy * P / max(r7S.z, 0.2) / s;
+          return max(r7Box(f + so, c, hw, a), r7Box(f + so * 0.5, c, hw, a)) * (1.0 - r7Box(f, c, hw, a));
+        }
+        #endif
         void facade(int set, vec2 uv, out vec3 day, out vec3 nrm, out vec3 ngt) {
           if (set == 0) { day = texture(uDay0, uv).rgb; nrm = texture(uNrm0, uv).xyz; ngt = texture(uNgt0, uv).rgb; }
           else if (set == 1) { day = texture(uDay1, uv).rgb; nrm = texture(uNrm1, uv).xyz; ngt = texture(uNgt1, uv).rgb; }
@@ -533,6 +684,13 @@ export function createCityMaterial(
         if (vG < 0.02) discard; // flattened buildings would z-fight the street
         float kind = vFac.y; float sd = vFac.z;
         bool isWall = kind > 0.5;
+        #if R7
+        // the sun's world xz per unit of height (a rooftop unit's shadow falls where stepping toward the sun meets it)
+        vec2 r7SunW = vec2(0.0);
+        #if NUM_DIR_LIGHTS > 0
+        { vec3 Lw = (vec4(directionalLights[0].direction, 0.0) * viewMatrix).xyz; r7SunW = Lw.xz / max(Lw.y, 0.15); }
+        #endif
+        #endif
         int fset = 3;
         // tagged material (OSM building:material, massingGeometry wallKind): 1.1 brick · 1.2 stone · 1.3 concrete · 1.4 metal
         int hint = kind <= ${mMax} ? int(floor((kind - 1.0) * 10.0 + 0.5)) : 0;
@@ -552,6 +710,22 @@ export function createCityMaterial(
         float winMask = 0.0; float lit = 0.0; float practicalLit = 0.0; float storeSign = 0.0; float storeGlass = 0.0;
         vec3 tint = diffuseColor.rgb;
         if (isWall) {
+          #if R7
+          {
+            float tl = dot(vTanV, vTanV);
+            if (tl > 1e-6) {
+              vec3 T = vTanV * inversesqrt(tl), U = normalize(vUpV);
+              vec3 N = normalize(cross(U, T));
+              if (dot(N, vViewPosition) < 0.0) N = -N;
+              vec3 v = normalize(-vViewPosition);
+              r7V = vec3(dot(v, T), dot(v, U), dot(v, N));
+              #if NUM_DIR_LIGHTS > 0
+              vec3 L = directionalLights[0].direction;
+              r7S = vec3(dot(L, T), dot(L, U), dot(L, N));
+              #endif
+            }
+          }
+          #endif
           facade(fset, fuv, fDay, fNrm, fNgt);
           vec3 glow = max(fNgt - fDay, vec3(0.0));
           winMask = clamp(length(glow) * 2.2, 0.0, 1.0);
@@ -583,6 +757,35 @@ export function createCityMaterial(
             diffuseColor.rgb = mix(paneCol, frameCol, frame) * mix(vec3(1.0), tint * 1.5, 0.1);
             winMask = 1.0 - frame;
             cwCell = floor(cw); cwFrame = frame; cwW = cww;
+            #if R7
+            // round 7b (B4): panes are set in unitised panels that each sit a little off plane (a few bays by a couple
+            // of floors): from the air the facade reflects as a patchwork of slightly different skies, not one sheet.
+            // Kept at any distance (the groups are metres across), unlike the per-pane jitter
+            r7Blk = cityHash(vec3(floor(cw.x / 4.0), floor(cw.y / 2.0), sd * 17.0));
+            r7Blk2 = cityHash(vec3(floor(cw.x / 4.0) + 3.7, floor(cw.y / 2.0), sd * 29.0));
+            diffuseColor.rgb *= mix(1.0, 0.82 + 0.36 * r7Blk, winMask);
+            #endif
+            #if R11
+            {
+              // round 11: mullion depth. The panes sit D behind the mullion / transom caps (fins: deeper): the caps'
+              // side faces show by parallax on the viewer's side of each pane, lit or shaded by the sun, and the caps throw
+              // a thin shadow line across the glass away from the sun. Only where the panes are big on screen.
+              float near11 = 1.0 - smoothstep(0.04, 0.1, max(cww.x, cww.y)); // panes over ~10 px: the street-level close range
+              if (near11 > 0.0) {
+                vec2 fr = fract(cw + 1.5 * vec2(mw, spand));
+                vec2 phw = 0.5 * (vec2(1.0) - vec2(mw, spand));
+                // at grazing views the reveals would cover most of each pane (striped walls): the depth eases off there
+                float D = (glassStyle == 1.0 ? 0.04 : 0.018 + 0.012 * fract(sd * 5.3)) * smoothstep(0.15, 0.55, -r7V.z);
+                float jj = 0.0;
+                float sh = r7Recess(fr, vec2(0.5), phw, vec2(modW, flH), cww * 1.5, D, jj);
+                float lit = clamp(dot(normalize(r7N), r7S) * 1.6, 0.0, 1.0);
+                diffuseColor.rgb = mix(diffuseColor.rgb, frameCol * (0.45 + 0.45 * lit), jj * near11);
+                diffuseColor.rgb *= 1.0 - 0.55 * sh * near11 * (1.0 - jj);
+                winMask *= 1.0 - 0.6 * jj * near11; // the reveal is metal, not glass (keeps a little of the panes' sheen)
+                cwFrame = max(cwFrame, jj * near11);
+              }
+            }
+            #endif
           } else {
             // masonry: strong per-building material families (brick reds / browns / tans, limestone, grey stone)
             float hm = fract(sd * 4.77);
@@ -616,6 +819,55 @@ export function createCityMaterial(
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.74, 0.66) * fam, cornice * 0.85);
             diffuseColor.rgb *= 1.0 - 0.45 * clamp(shadowLine, 0.0, 1.0);
             winMask *= 1.0 - cornice;
+            #if R9
+            {
+              // round 9 (E): the tripartite pre-war street wall: a 2–3 storey base above the shops (often limestone under
+              // brick, rusticated: deep horizontal joints), a projecting belt course with its shadow line on top of it,
+              // and an attic string course two storeys under the cornice; the shaft a touch sootier toward the street
+              float bw = max(fwidth(vY), 1e-4);
+              float tall = step(2.6, vTop);
+              float baseTop = (0.82 + 0.34 * fract(sd * 5.31)) * tall;
+              float inBase = smoothstep(baseTop + bw, baseTop - bw, vY) * step(0.44, vY);
+              float limeBase = step(0.45, fract(sd * 2.71)) * (hm < 0.5 ? 1.0 : 0.4);
+              vec3 lime = vec3(0.86, 0.82, 0.74) * (0.92 + 0.12 * fract(sd * 6.1));
+              float rj = 1.0 - pulseAA(vY / 0.062 + 0.1, 0.1, bw / 0.062 * 1.5); // rustication joints every 0.62 m
+              vec3 baseC = mix(diffuseColor.rgb, lime * mix(vec3(1.0), fDay / max(dot(fDay, vec3(0.333)), 0.05), 0.25), limeBase);
+              baseC *= mix(1.0, 0.72 + 0.28 * rj, mix(0.5, 1.0, limeBase) * smoothstep(0.5, 0.15, bw / 0.062));
+              diffuseColor.rgb = mix(diffuseColor.rgb, baseC, inBase * (1.0 - winMask * 0.8));
+              // belt courses: base top and attic (lighter stone, a dark shadow line under the projection)
+              float atticY = vTop - 0.62 - 0.12 * fract(sd * 4.3);
+              float beltB = (smoothstep(baseTop - 0.05 - bw, baseTop - 0.05 + bw, vY) - smoothstep(baseTop - bw, baseTop + bw, vY)) * tall;
+              float beltA = (smoothstep(atticY - bw, atticY + bw, vY) - smoothstep(atticY + 0.04 - bw, atticY + 0.04 + bw, vY)) * step(3.2, vTop) * step(0.35, fract(sd * 8.9));
+              float belt = clamp(beltB + beltA, 0.0, 1.0);
+              float shB = (smoothstep(baseTop - 0.085 - bw, baseTop - 0.085 + bw, vY) - smoothstep(baseTop - 0.05 - bw, baseTop - 0.05 + bw, vY)) * tall;
+              float shA = (smoothstep(atticY - 0.035 - bw, atticY - 0.035 + bw, vY) - smoothstep(atticY - bw, atticY + bw, vY)) * step(3.2, vTop) * step(0.35, fract(sd * 8.9));
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.77, 0.7) * mix(vec3(1.0), fam, 0.4), belt * 0.85);
+              diffuseColor.rgb *= 1.0 - 0.4 * clamp(shB + shA, 0.0, 1.0);
+              winMask *= 1.0 - belt;
+              // city soot: the lower shaft darker and a little browner than the sun-bleached upper floors
+              float up9 = smoothstep(0.4, max(vTop, 1.0), vY);
+              diffuseColor.rgb *= mix(vec3(0.9, 0.88, 0.86), vec3(1.03), up9);
+            }
+            #endif
+            #if R5
+            {
+              // round 5 weathering, what the eye reads first on a real masonry wall after the windows:
+              // rain streaks washing down from every sill and from the parapet (narrow, uneven, fading downward),
+              // soot under the cornice, and broad patchy discolouration; all box-filtered by distance
+              float su = vFac.x / 0.045 + sd * 31.0;
+              float sw = max(fwidth(su), 1e-4);
+              float col = cityHash(vec3(floor(su), sd * 7.0, 5.0));
+              float streakLen = 0.12 + 0.5 * cityHash(vec3(floor(su), sd, 9.0));
+              float fy = fract(vY / 0.35 + fract(sd * 3.9));        // position within a storey (sill at the top)
+              float streak = step(0.62, col) * smoothstep(1.0 - streakLen, 1.0, fy) * (0.5 + 0.5 * col);
+              streak = mix(streak, 0.1, smoothstep(0.4, 1.2, sw));  // sub-pixel streaks: their mean
+              float runoff = smoothstep(0.9, 0.0, dTop) * (0.55 + 0.45 * rwN(vec2(su * 0.18, 0.0)));
+              float patchy = rwN(vec2(vFac.x, vY) * 1.7 + sd * 11.0);
+              float grime = clamp(0.34 * streak + 0.28 * runoff * step(1.2, vTop) + 0.22 * (patchy - 0.5), -0.12, 0.5);
+              diffuseColor.rgb *= 1.0 - grime * (1.0 - winMask);
+              diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.96, 0.94, 0.9), grime);
+            }
+            #endif
           }
           if (fset == 3) {
             // lit panes follow the curtain-wall grid (whole offices: a few modules on a floor)
@@ -623,14 +875,20 @@ export function createCityMaterial(
             lit = step(0.88, cityHash(cell)) * (0.35 + 0.4 * cityHash(cell + 7.0)) * (1.0 - cwFrame);
             // sub-pixel modules: the pattern's mean instead of sparkle
             lit = mix(0.03, lit, smoothstep(0.2, 0.06, max(cwW.x, cwW.y)));
+            litFar = smoothstep(0.06, 0.2, max(cwW.x, cwW.y));
+            litCell = vec2(floor(cwCell.x / 3.0), cwCell.y); litWin = mix(1.0 - cwFrame, 0.7, litFar);
           } else if (mstyle == 0) {
             vec2 cuv = fuv * vec2(5.0, 7.0);
             lit = winMask * step(0.55, cityHash(vec3(floor(cuv), sd * 37.0)));
             vec2 cfw = fwidth(cuv);
             lit = mix(winMask * 0.45, lit, smoothstep(0.6, 0.3, max(cfw.x, cfw.y)));
+            litCell = floor(cuv); litWin = lit; litKeep = 1.0; // photo facades: round 6's lit pattern (the mask can cover a whole glass wall)
           }
           // --- ground-floor storefronts (per-shop segments): glass, mullions, sign band, awnings ---
-          if (vY < 0.46 && vTop > 0.9 && vWxz.y > ${(opts.storefrontMinZ ?? -1e9).toFixed(1)}${district ? " && (hint < 5 || hint == 9)" : ""}) {
+          if (vY < 0.46 && vTop > 0.9 && vWxz.y > ${(opts.storefrontMinZ ?? -1e9).toFixed(1)}${district ? " && (hint < 5 || hint == 9)" : ""}${shopRects}) {
+            #if R11
+            vec3 preShop = diffuseColor.rgb; // the facade's own masonry (round 11: the shopfront piers are of it)
+            #endif
             float seg = floor(vFac.x / 0.85 + sd * 17.0);
             float h = cityHash(vec3(seg, sd * 13.0, 3.0));
             float u = fract(vFac.x / 0.85 + sd * 17.0);
@@ -638,6 +896,17 @@ export function createCityMaterial(
             // a third of shops get neutral fascias (black / bronze / cream); the rest muted colour
             float hn = cityHash(vec3(seg, sd * 7.0, 11.0));
             signCol = hn < 0.33 ? mix(vec3(0.06), vec3(0.75, 0.68, 0.55), step(0.16, hn)) : mix(vec3(0.5), signCol, 0.65);
+            #if R11
+            {
+              // round 11: painted fascias by day (black, bottle green, oxblood, navy, bronze, cream, grey, a few muted
+              // colours), not a hue wheel; after dusk the lit-sign colour comes back (the street's night glow is unchanged)
+              float hp = cityHash(vec3(seg, sd * 5.0, 17.0));
+              vec3 paint = hp < 0.2 ? vec3(0.045) : hp < 0.32 ? vec3(0.05, 0.11, 0.07) : hp < 0.42 ? vec3(0.24, 0.06, 0.05)
+                         : hp < 0.52 ? vec3(0.05, 0.07, 0.14) : hp < 0.62 ? vec3(0.24, 0.17, 0.1) : hp < 0.74 ? vec3(0.68, 0.63, 0.53)
+                         : hp < 0.84 ? vec3(0.34, 0.34, 0.33) : mix(vec3(0.4), signCol, 0.35);
+              signCol = mix(paint, signCol, smoothstep(0.3, 0.9, uNight));
+            }
+            #endif
             if (vY > 0.36) {
               // sign band over the shop
               diffuseColor.rgb = mix(signCol * 0.55, vec3(0.08), step(0.94, u) + step(u, 0.06));
@@ -652,9 +921,87 @@ export function createCityMaterial(
               storeGlass = 1.0 - clamp(mull, 0.0, 1.0);
             }
             if (fset == 3) { diffuseColor.rgb = mix(vec3(0.1, 0.11, 0.12), vec3(0.75, 0.73, 0.7), step(0.9, fract(u * 4.0))); storeSign = 0.0; storeGlass = 0.7; }
+            #if R11
+            else {
+              // round 11: storefront depth (no lettering anywhere). Each shop is a bay between two masonry piers, its
+              // plate glass, door and stall riser set back ~0.4 m under the fascia: the piers' reveals show by parallax, the
+              // fascia and the sunward pier shade the glass, and an awning throws its shadow down the window below it.
+              float su = vFac.x / 0.85 + sd * 17.0;
+              vec2 sf = vec2(fract(su), vY / 0.36);
+              vec2 sa = max(fwidth(vec2(su, vY / 0.36)), vec2(1e-4));
+              float nearS = 1.0 - smoothstep(0.15, 0.4, max(sa.x, sa.y));
+              if (vY < 0.36 && nearS > 0.0) {
+                // piers: the building's own masonry, or (a third of the buildings) dark-painted cast iron
+                vec3 wallS = fract(sd * 3.7) < 0.33 ? vec3(0.07, 0.075, 0.07) : preShop * (0.95 + 0.15 * fract(sd * 5.9));
+                float pier = 1.0 - smoothstep(0.06 - sa.x, 0.06 + sa.x, min(sf.x, 1.0 - sf.x));
+                float jj = 0.0;
+                float sh = r7Recess(sf, vec2(0.5, 0.5), vec2(0.44, 0.5), vec2(0.85, 0.36), sa, 0.04, jj);
+                float awn = h > 0.45 ? r7Ledge(sf, vec2(0.5, 0.93), vec2(0.5, 0.07), vec2(0.85, 0.36), sa, 0.1) : 0.0;
+                // the door: a darker leaf in the middle of most bays, its transom above
+                float door = step(0.3, h) * (1.0 - smoothstep(0.075 - sa.x, 0.075 + sa.x, abs(sf.x - 0.5 - 0.18 * (fract(h * 7.0) - 0.5)))) * (1.0 - smoothstep(0.75 - sa.y, 0.75 + sa.y, sf.y));
+                vec3 c = diffuseColor.rgb;
+                c = mix(c, vec3(0.05, 0.045, 0.04), door * 0.7 * (1.0 - pier));
+                c = mix(c, wallS * 0.78, jj);                         // the pier's return / the fascia's soffit
+                c = mix(c, wallS, pier * (1.0 - jj));
+                c *= 1.0 - 0.6 * max(sh, awn) * (1.0 - pier);
+                diffuseColor.rgb = mix(diffuseColor.rgb, c, nearS);
+                storeGlass *= 1.0 - max(pier, jj) * nearS;
+                r7K *= nearS;
+              }
+              if (h > 0.45 && vY > 0.31 && vY <= 0.36) {
+                // the awning's slope: lit along its top, its valance a darker band at the front edge
+                float ay = (vY - 0.31) / 0.05;
+                diffuseColor.rgb *= mix(0.72, 1.08, smoothstep(0.0, 0.9, ay)) * (1.0 - 0.25 * (1.0 - smoothstep(0.12, 0.2, ay)));
+              }
+            }
+            #endif
           }
+          #if R9
+          // round 9 (A): low pitched houses (under ~10 m) take their own painted / brick colour (the vertex colour, a
+          // siding / brick palette for the suburbs' houses), keeping the facade's light-and-shade detail: every
+          // block was one beige family
+          if (vTop < 1.0) {
+            float hl = dot(diffuseColor.rgb, vec3(0.333));
+            diffuseColor.rgb = mix(diffuseColor.rgb, tint * clamp(hl / 0.3, 0.7, 1.25), 0.7 * (1.0 - winMask));
+          }
+          #endif
+          #if R7
+          // round 7: sky occlusion in the canyon: the lower storeys of a tall street wall see little sky (the darkening
+          // climbs with the building's height), plus the contact shade at the foot
+          diffuseColor.rgb *= mix(0.5, 1.0, smoothstep(0.0, 0.9 + 0.3 * min(vTop, 6.0), vY)) * mix(0.8, 1.0, smoothstep(0.0, 0.25, vY));
+          #else
           diffuseColor.rgb *= mix(0.62, 1.0, smoothstep(0.0, 0.9, vY)); // ground-contact AO
+          #endif
           practicalLit = max(winMask, 0.35) * step(abs(floor(vY / ${floorH}) - ${practical}), 0.1);
+        } else if (kind < -1.5) {
+          // round 7h: hero trim (KIND_TRIM: the Blender heroes' fins, ledges, parapets, rooftop plant): the baked albedo x AO
+          // as is; KIND_TRIM_LIT (a tower's top coping) takes a warm floodlight wash after dusk, the lit crowns of Midtown
+          diffuseColor.rgb = tint;
+          #if R11
+          if (kind > -2.35 && kind < -2.05) {
+            // round 11: the DoITT cornices (nyc/doittCornice.ts). Their kind carries the place in the profile (0 the
+            // bed mould's foot, 1 the coping): modillion brackets under the crown, a dentil course on the bed mould, the
+            // cyma's lit lip and its shadow line, drawn on the plain faces, box-filtered (their mean once sub-pixel)
+            float pv = clamp((-2.1 - kind) / 0.2, 0.0, 1.0);
+            vec3 nW = inverseTransformDirection(normalize(vNormal), viewMatrix);
+            float uu = vFac.x, uw = max(fwidth(uu), 1e-5);
+            float pw = max(fwidth(pv), 1e-4);
+            float modl = pulseAA(uu / 0.055 + fract(sd * 7.0), 0.55, uw / 0.055 * 1.5);   // gaps between modillions
+            float dent = pulseAA(uu / 0.022 + fract(sd * 3.0), 0.45, uw / 0.022 * 1.5);   // gaps between dentils
+            float k = 1.0;
+            if (nW.y < -0.5) k = 1.4 * (1.0 - 0.42 * modl);                                // soffit: the brackets' undersides (+ the street's bounce light)
+            else if (nW.y < 0.5) {
+              float inMod = smoothstep(0.36 - pw, 0.36 + pw, pv) * (1.0 - smoothstep(0.52 - pw, 0.52 + pw, pv));
+              float inDen = smoothstep(0.1 - pw, 0.1 + pw, pv) * (1.0 - smoothstep(0.28 - pw, 0.28 + pw, pv));
+              float cymaSh = smoothstep(0.6 - pw, 0.6 + pw, pv) * (1.0 - smoothstep(0.66 - pw, 0.66 + pw, pv));
+              float lip = smoothstep(0.84 - pw, 0.84 + pw, pv);
+              k = (1.0 - 0.45 * modl * inMod) * (1.0 - 0.35 * dent * inDen) * (1.0 - 0.3 * cymaSh) * (1.0 + 0.1 * lip);
+              k *= mix(0.8, 1.0, smoothstep(0.0, 0.35, pv));                               // the bed mould in the crown's shade
+            } else k = 0.86 + 0.1 * fract(sd * 9.0);                                        // the coping: weathered
+            diffuseColor.rgb = tint * k;
+          }
+          #endif
+          if (kind < -2.5) totalEmissiveRadiance += vec3(1.0, 0.82, 0.6) * tint * 0.55 * smoothstep(0.35, 1.0, uNight);
         } else if (kind < -0.5) {
           // measured roof (USGS orthoimagery): the aerial colour IS the albedo; the asphalt texture
           // only adds relative detail (normalised by its own mean, so it can't shift the colour)
@@ -668,14 +1015,49 @@ export function createCityMaterial(
           #if R2
           diffuseColor.rgb = roofWeather(diffuseColor.rgb, vWxz, sd, vPitch);
           #endif
+          #if R5
+          diffuseColor.rgb = roofR5(diffuseColor.rgb, vWxz, sd, vPitch, true);
+          #endif
+          #if R7
+          diffuseColor.rgb = roofKit(diffuseColor.rgb, vWxz, sd, vPitch, r7SunW);
+          #endif
+          #if R9
+          // round 9 (A): on a house the aerial's roof sample is mostly tree crown / shadow; its vertex colour is now the
+          // shingle palette nudged by that sample (massingGeometry HOUSE_R9 / SHINGLE_R9)
+          if (vPitch > 0.2 && vY < 1.6) {
+            float rl = dot(diffuseColor.rgb, vec3(0.333));
+            diffuseColor.rgb = mix(diffuseColor.rgb, tint * 0.85 * clamp(rl / max(dot(tint, vec3(0.333)) * 0.55, 0.02), 0.7, 1.3), 0.6);
+          }
+          #endif
         } else {
           float hr = fract(sd * 6.19);
           // tar · gravel · white membrane · standing-seam metal · green (planted / copper-green membrane)
           vec3 roofTone = hr < 0.3 ? vec3(0.95) : hr < 0.55 ? vec3(1.3, 1.26, 1.18) : hr < 0.78 ? vec3(1.6, 1.6, 1.58) : hr < 0.93 ? vec3(1.25, 1.3, 1.36) : vec3(0.85, 1.15, 0.8);
+          #if R9
+          // round 9: unmeasured flat roofs (the college town and Boston have no roof
+          // orthophoto) were mostly gravel and fresh-white membrane at up to 1.6x, the brightest things in the aerial
+          // holds. Weathered: the white membranes greyed, gravel and tar darker, a ponding / patching mottle.
+          roofTone = mix(roofTone, vec3(0.95, 0.94, 0.92), 0.45) * (0.82 + 0.22 * fract(sd * 13.7));
+          roofTone *= 0.88 + 0.16 * smoothstep(0.3, 0.7, rwN(vWxz * 1.7 + sd * 9.0));
+          #endif
           diffuseColor.rgb = texture(uRoof, vWxz * 0.35).rgb * roofTone * mix(vec3(1.0), tint * 1.4, 0.2);
           diffuseColor.rgb *= roofDetail(sd, vWxz, vY, vPitch, 1.0);
           #if R2
           diffuseColor.rgb = roofWeather(diffuseColor.rgb, vWxz, sd, vPitch);
+          #endif
+          #if R5
+          diffuseColor.rgb = roofR5(diffuseColor.rgb, vWxz, sd, vPitch, false);
+          #endif
+          #if R7
+          diffuseColor.rgb = roofKit(diffuseColor.rgb, vWxz, sd, vPitch, r7SunW);
+          #endif
+          #if R9
+          // round 9 (A): a house's pitched shingle roof in its own shingle colour (charcoal, weathered brown-grey),
+          // the texture's relief kept; the generic tar / gravel / membrane tones are for flat roofs
+          if (vPitch > 0.2 && vY < 1.6) {
+            float rl = dot(diffuseColor.rgb, vec3(0.333));
+            diffuseColor.rgb = mix(diffuseColor.rgb, tint * clamp(rl / 0.22, 0.6, 1.4), 0.75);
+          }
           #endif
         }`,
       )
@@ -705,6 +1087,9 @@ export function createCityMaterial(
           // glass panes are flat (the photo's normals made the reflections wobble like crumpled foil);
           // a tiny per-pane tilt breaks the mirror into panes, as on a real curtain wall
           if (mstyle > 0) nm.xy *= 0.3; // the photo's own window relief would ghost through the procedural windows
+          #if R9
+          if (mstyle > 0) nm.xy *= 0.35; // round 9 (E): and at 0.3 it still lit the photo's windows as raised blocks
+          #endif
           ${district ? "nm.x += bowN;" : ""}
           #if R2
           vec2 jg = vec2(dFdx(brickJ), dFdy(brickJ)); // uniform control flow (derivatives)
@@ -713,6 +1098,12 @@ export function createCityMaterial(
             nm.xy += clamp(jg * 0.6, -0.35, 0.35) * brickK;
             nm = normalize(nm);
           }
+          #endif
+          #if R7
+          if (r7K > 0.01) nm = normalize(mix(nm, normalize(r7N), r7K)); // the reveal faces
+          #endif
+          #if R7
+          if (fset == 3) nm.xy += vec2(r7Blk - 0.5, r7Blk2 - 0.5) * vec2(0.14, 0.08) * winMask;
           #endif
           if (fset == 3) nm = mix(vec3(0.0, 0.0, 1.0), nm, 0.25 * cwFrame) + vec3(0.03 * (cityHash(vec3(cwCell, sd)) - 0.5), 0.03 * (cityHash(vec3(cwCell.yx, sd + 1.0)) - 0.5), 0.0) * smoothstep(0.2, 0.06, max(cwW.x, cwW.y)); // no per-pane tilt once panes are a few pixels (sparkle)
           float tl = dot(vTanV, vTanV);
@@ -735,10 +1126,37 @@ export function createCityMaterial(
         `#include <emissivemap_fragment>
         if (isWall) {
           vec3 warm = fset == 3 || mstyle > 0 ? vec3(1.0, 0.78, 0.52) * 0.55 : max(fNgt - fDay, vec3(0.0)) * vec3(1.0, 0.85, 0.65);
+          #if R7
+          {
+            // round 7 night windows: each building its own occupancy (some nearly dark, some bright) and colour
+            // temperature (tungsten / neutral / cool fluorescent); offices light whole floors, homes single rooms;
+            // per-window brightness and a few TV-blue / lamp-orange rooms. Sub-pixel: the building's mean.
+            float occ = 0.04 + 0.6 * fract(sd * 41.3);
+            float fh = cityHash(vec3(litCell.y, sd * 5.1, 2.0));
+            float wh2 = cityHash(vec3(litCell, sd * 9.7));
+            float office = fset == 3 || hint == 8 ? 1.0 : 0.0;
+            float on = office > 0.5 ? step(fh, occ * 0.7) * step(0.3, wh2) : step(1.0 - occ, wh2) * (0.55 + 0.45 * step(fh, 0.8));
+            on = mix(mix(on, occ * 0.85, litFar), 1.0, litKeep);
+            float tb = fract(sd * 17.3), tw = cityHash(vec3(litCell, sd * 3.3));
+            vec3 tc = tb < 0.5 ? vec3(1.0, 0.6, 0.3) : tb < 0.82 ? vec3(1.0, 0.78, 0.52) : vec3(0.7, 0.84, 1.0);
+            tc = mix(tc, tw < 0.07 ? vec3(0.55, 0.72, 1.0) : tw > 0.93 ? vec3(1.0, 0.58, 0.3) : tc, 0.7 * (1.0 - litFar));
+            float br = mix(0.35 + 0.8 * cityHash(vec3(litCell, sd * 7.7)), 0.75, litFar);
+            br *= office > 0.5 ? 0.32 * (0.5 + cityHash(vec3(litCell.x * 0.37, litCell.y, sd))) : 1.0; // whole lit office floors would burn to a cream band
+            totalEmissiveRadiance += tc * br * litWin * on * smoothstep(0.35, 1.0, uNight) * 0.5 + warm * practicalLit * 0.6;
+          }
+          #else
           totalEmissiveRadiance += warm * (lit * smoothstep(0.35, 1.0, uNight) * 0.55 + practicalLit * 0.6);
+          #endif
           // storefronts: lit signs + warm interiors at dusk (signs faintly lit by day)
           totalEmissiveRadiance += diffuseColor.rgb * storeSign * (0.25 + 1.1 * smoothstep(0.3, 0.9, uNight));
           totalEmissiveRadiance += vec3(1.0, 0.78, 0.5) * storeGlass * 0.45 * smoothstep(0.3, 0.9, uNight);
+          #if R9
+          // round 9 (C): at full night the street's own light (screens, storefronts, headlights) washes the lower storeys
+          // of the canyon walls, fading over the first ~40 m: the street reads lit from below while the tops stay night
+          // exponent clamped: below the street (vY < 0) exp() overflowed to Inf, and Inf × 0 (by day) = NaN, which bloom spread
+          // over the whole frame (round-9 integration: a black the lakeshore hold)
+          totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.72, 0.62) * 1.3 * exp(-max(vY, 0.0) / 2.0) * smoothstep(0.75, 1.0, uNight);
+          #endif
           // glass: fresnel sky sheen (high-angle views otherwise reflect only the dark lower hemisphere)
           #if R2
           bool sheen = fset == 3 || winMask > 0.01; // round 2: punched windows are glass too (were flat dark holes)
@@ -759,8 +1177,15 @@ export function createCityMaterial(
           }
         }`,
       );
+    // round 6: curtain-wall panes mark themselves for the screen-space reflection of their neighbours (waterReflect.ts)
+    if (R6)
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <dithering_fragment>",
+        `#include <dithering_fragment>
+        if (uReflect > 0.5 && isWall && fset == 3 && winMask > 0.5) gl_FragColor.a = ${GLASS_ALPHA.toFixed(3)}${R7 ? " + (r7Blk - 0.5) * 0.04" : ""}; // round 7b: the panel's deflection rides in the band (0.68–0.72)`,
+      );
   };
-  m.customProgramCacheKey = () => `city-pbr4-${R2 ? "r2-" : ""}${R3 ? "r3-" : ""}${opts.doubleSided ? "2s" : ""}${variety ? "v" : ""}${practical}-${floorH}-${msets.join("")}-${opts.storefrontMinZ ?? "x"}${district ? "-d1" : ""}`;
+  m.customProgramCacheKey = () => `city-pbr4-${R2 ? "r2-" : ""}${R3 ? "r3-" : ""}${R5 ? "r5-" : ""}${R6 ? "r6-" : ""}${R7 ? "r7-" : ""}${R9 ? "r9-" : ""}${R11 ? "r11-" : ""}${opts.doubleSided ? "2s" : ""}${variety ? "v" : ""}${practical}-${floorH}-${msets.join("")}-${opts.storefrontMinZ ?? "x"}${shopRects ? "-sr" + opts.storefrontRects!.flat().join("_") : ""}${district ? "-d1" : ""}`;
   void opts.colW;
   return m;
 }

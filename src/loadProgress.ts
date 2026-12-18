@@ -115,6 +115,18 @@ export function markCritical() {
   performance.mark("critical-ready");
   emit();
 }
+/** Resolves once the opening is handed over (markCritical): refinement layers start after it, so the hand-off never
+ *  waits behind their warm-ups (round 8: Central Park's staged reveal sometimes landed inside it, +~250 ms unlock). */
+export function whenCritical(): Promise<void> {
+  if (load.critical) return Promise.resolve();
+  return new Promise((done) => {
+    const off = subscribeLoad(() => {
+      if (!load.critical) return;
+      off();
+      done();
+    });
+  });
+}
 export function markFirstFrame() {
   if (load.firstFrame) return;
   load.firstFrame = true;

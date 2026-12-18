@@ -19,7 +19,7 @@ from mathutils import Vector, noise
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT = argv[0] if len(argv) > 0 else "public/assets/models/street-tree.glb"
 SEED = int(argv[1]) if len(argv) > 1 else 3
-# "street": the street / park tree (clumpTree's footprint, ~0.69 u tall); "plane": the the opening square London planes
+# "street": the street / park tree (clumpTree's footprint, ~0.69 u tall); "plane": the opening square London planes
 # (planeTree's footprint: taller, ~0.79 u, a broader crown on a forked trunk)
 STYLE = argv[2] if len(argv) > 2 else "street"
 ZS, RS, CS = (1.15, 1.22, 1.08) if STYLE == "plane" else (1.0, 1.0, 1.0)  # crown height / spread / clump size

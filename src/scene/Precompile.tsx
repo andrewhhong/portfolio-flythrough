@@ -1,7 +1,7 @@
 /**
  * Staged reveal: freshly built content stays hidden until everything its first visible frame would do has
- * been done — every program variant compiled + linked (renderer.compileAsync, which polls
- * KHR_parallel_shader_compile instead of blocking), each variant's GPU pipeline created by a real draw,
+ * been done — every program variant compiled + linked (compileReady: renderer.compile, then a poll of
+ * KHR_parallel_shader_compile per program instead of blocking), each variant's GPU pipeline created by a real draw,
  * vertex buffers / VAOs uploaded, bounding spheres computed — then appears. Without it the first frame that
  * drew a new locale linked ~20 programs synchronously (150-190 ms stalls, Nov 24) and later still uploaded
  * hundreds of geometries + linked the variants compile() never saw at once (50 ms frames on arrival at
@@ -46,16 +46,39 @@ const nextFrame = () => new Promise<number>((r) => requestAnimationFrame(r));
  * until the current frame has budget left; `spend()` books the work done. Unpaced (`rush`) work skips it.
  */
 const FRAME_BUDGET = 7;
+/**
+ * Round 11 B: the budget adapts to the frame it lands in. A flat 7 ms on top of a heavier hold (round 11's the far city
+ * hold, ~8-9 ms of its own) pushed the frames that streamed the hometown in to 16-20 ms. The frame's own cost (start of
+ * the frame → end of its last render call, minus the warm-up work booked in it) is metered on the renderer, and a
+ * frame gets at most FRAME_TARGET minus that, between FRAME_FLOOR and FRAME_BUDGET (light frames keep the full 7 ms).
+ */
+const FRAME_TARGET = 15, FRAME_FLOOR = 2.5;
 let frameNo = 0, budgetFrame = -1, spent = 0, ticking = false;
-function tick() {
+let frameStart = 0, lastRenderEnd = 0, baseCost = 0;
+function tick(t: number) {
+  // close the frame that just ended: its own cost, without the warm-up work booked in it
+  if (lastRenderEnd > frameStart && frameStart > 0) baseCost = Math.max(0, lastRenderEnd - frameStart - (budgetFrame === frameNo ? spent : 0));
+  frameStart = t;
   frameNo++;
   requestAnimationFrame(tick);
 }
+const metered = new WeakSet<WebGLRenderer>();
+/** time the end of every render call (main frame, shadow and post passes) for the adaptive budget */
+function meter(gl: WebGLRenderer) {
+  if (metered.has(gl)) return;
+  metered.add(gl);
+  const render = gl.render.bind(gl);
+  gl.render = (scene, camera) => {
+    render(scene, camera);
+    lastRenderEnd = performance.now();
+  };
+}
+const budget = () => Math.min(FRAME_BUDGET, Math.max(FRAME_FLOOR, FRAME_TARGET - baseCost));
 async function slot() {
   if (!ticking && typeof requestAnimationFrame !== "undefined") (ticking = true), requestAnimationFrame(tick);
   for (;;) {
     if (frameNo !== budgetFrame) (budgetFrame = frameNo), (spent = 0);
-    if (spent < FRAME_BUDGET) return;
+    if (spent < budget()) return;
     await nextFrame();
   }
 }
@@ -87,12 +110,59 @@ function withLightsOnly<T>(scene: Scene, fn: () => T): T {
  *  meantime three's poll throws inside a timer and the promise never settles: never let that hang a reveal. */
 const capped = (p: Promise<unknown>, ms = 5000) => Promise.race([p.catch(() => undefined), new Promise((r) => setTimeout(r, ms))]);
 
+/**
+ * Round 10b: compile `obj` and wait until every PROGRAM it needs has finished its parallel compile + link.
+ * renderer.compileAsync waits per MATERIAL, on `properties.get(material).currentProgram`: whichever variant that
+ * material was compiled (or drawn) for LAST. Every warm-up compiles one material for several variants (instanced or
+ * not, instance colours, other attribute layouts) and the shadow-depth warm-up compiles one shared depth material for
+ * every caster variant, so all but the last variant were never waited for, and the real frame drawing the camera into
+ * them could beat the driver: its first use (three's getProgramInfoLog / getUniforms) then blocked until the compile
+ * finished, 33-45 ms on fast scrolls into Broadway and the far city (perf-round10-REPORT.md). Here the wait is on the
+ * program objects themselves: every program the compile created (renderer.info.programs, before vs after) plus each
+ * compiled material's current one (a cached program can still be compiling for an earlier warm-up). A program that
+ * is released meanwhile (gone from info.programs) counts as done; the 5 s cap still guards the reveal. Each program's
+ * first use is done here too, as soon as it is ready (below).
+ */
+type ProgramLike = { isReady(): boolean; getUniforms(): unknown; getAttributes(): unknown };
+export function compileReady(gl: WebGLRenderer, obj: Object3D, camera: Camera, scene: Scene): Promise<unknown> {
+  const info = gl.info as unknown as { programs: ProgramLike[] | null };
+  const before = new Set(info.programs ?? []);
+  const progs = new Set<ProgramLike>();
+  // the compile itself is synchronous; only the wait is async
+  const mats = withLightsOnly(scene, () => gl.compile(obj, camera, scene));
+  for (const p of info.programs ?? []) if (!before.has(p)) progs.add(p);
+  mats.forEach((m) => {
+    const p = (gl.properties.get(m) as { currentProgram?: ProgramLike }).currentProgram;
+    if (p) progs.add(p);
+  });
+  return capped(
+    new Promise<void>((resolve) => {
+      const check = () => {
+        const live = new Set(info.programs ?? []);
+        const t0 = performance.now();
+        for (const p of progs) {
+          if (live.has(p) && !p.isReady()) continue;
+          if (performance.now() - t0 > 4) break; // the rest next tick: one long task per program at most, not a pile-up
+          // first use now (three's onFirstUse: info logs + the active uniform / attribute lists), not on the frame that
+          // first draws it: these are synchronous round trips to the GPU process, which wait behind whatever it is
+          // busy with — a shadow-depth program (never drawn by the warm-up, which suspends the shadow map) first used
+          // on the arrival into Boston, while Boston's own warm-up kept the GPU process busy, spent 37-45 ms there
+          if (live.has(p)) p.getUniforms(), p.getAttributes();
+          progs.delete(p);
+        }
+        if (progs.size === 0) resolve();
+        else setTimeout(check, 10);
+      };
+      check();
+    }),
+  );
+}
+
 export function compileLikeRender(gl: WebGLRenderer, obj: Object3D, camera: Camera, scene: Scene) {
   const prev = gl.getRenderTarget();
   if (!journey.noPost) gl.setRenderTarget(target());
   try {
-    // the compile itself is synchronous; only the wait is async
-    return capped(withLightsOnly(scene, () => gl.compileAsync(obj, camera, scene)));
+    return compileReady(gl, obj, camera, scene);
   } finally {
     gl.setRenderTarget(prev);
   }
@@ -155,9 +225,20 @@ export async function compileShadowDepth(gl: WebGLRenderer, obj: Object3D, camer
     gl.setRenderTarget(target());
     m.material = depth;
     m.children = [];
+    // round 10: three draws the shadow map with an EMPTY scene (WebGLShadowMap: renderBufferDirect(shadowCamera, null,
+    // …) → no fog, no environment), and the fog is part of the program key (`fog` / `fogExp2`, even for depth
+    // materials that don't use it). Compiled against the real (fogged) scene, every variant here was one the shadow
+    // pass never asks for, and the real one linked synchronously the first time a caster reached the shadow map:
+    // 15-40 ms frames on arrival (the college town's people, the far city's port, Boston's boats, NYC landmarks; scroll-perf.mjs)
+    const fog = scene.fog, env = scene.environment;
+    scene.fog = null;
+    scene.environment = null;
     try {
-      compiled.push(capped(withLightsOnly(scene, () => gl.compileAsync(m, camera, scene))));
+      // round 10b: per program, not per material (the depth material is shared: see compileReady)
+      compiled.push(compileReady(gl, m, camera, scene));
     } finally {
+      scene.fog = fog;
+      scene.environment = env;
       m.material = material;
       m.children = kids;
       gl.setRenderTarget(prev);
@@ -198,8 +279,33 @@ export async function whenSettled(maxWait = 6000) {
  * same fog / environment / render state), with matrix updates and the shadow map suspended.
  */
 type Drawable = Object3D & { isMesh?: boolean; isPoints?: boolean; isLine?: boolean; isInstancedMesh?: boolean; isBatchedMesh?: boolean; instanceColor?: unknown; geometry?: BufferGeometry; material?: Material | Material[]; boundingSphere?: unknown; computeBoundingSphere?: () => void };
-const MOTION_BUDGET = 8000;
-const warmed = new Set<string>(); // variants whose pipeline has been drawn (session-wide: materials are shared across locales)
+/**
+ * Round 8 (the client: "gets stuck for a second"): how long, in total, one warm-up waits for the camera to come to rest
+ * before drawing its pipelines anyway. Was 8 s: a reader who keeps scrolling never lets the camera rest, so every
+ * staged layer sat out the full 8 s and the place was ready only once the camera had parked at its load gate (the
+ * hold pill, ~1.5 s at each of the college town, Boston and the hometown at 9 Mbps). With the pipelines keyed by program (below)
+ * a layer has a few dozen to build, not ~1400, and the hitch trace (scripts/qa/hitch-trace.mjs) shows them drawn
+ * mid-flight without a frame over 50 ms; the per-frame back-off after a slow frame stays.
+ */
+const MOTION_BUDGET = 600;
+const warmed = new Set<string>(); // pipelines already drawn (session-wide: programs are shared across locales)
+
+/**
+ * What the GPU pipeline a draw creates depends on (ANGLE / Metal build it at first draw): the linked program, the
+ * vertex layout, the blend state. Not the material: hundreds of materials share a program (each locale's city /
+ * prop / ground variants), and keying by material drew ~1400 "cold" variants for the college town alone, 8 per two frames.
+ * Falls back to the material key if the program isn't known yet.
+ */
+function pipelineKey(gl: WebGLRenderer, o: Drawable, fallback: string) {
+  const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+  const progs: string[] = [];
+  for (const m of mats) {
+    const prog = (gl.properties.get(m) as { currentProgram?: { id: number } }).currentProgram;
+    if (!prog) return fallback;
+    progs.push(`${prog.id}:${m.blending}:${m.transparent ? 1 : 0}:${m.premultipliedAlpha ? 1 : 0}`);
+  }
+  return `${progs.join("+")}|${fallback.slice(fallback.indexOf("|") + 1)}`;
+}
 
 function variantKey(o: Drawable) {
   const g = o.geometry;
@@ -249,7 +355,15 @@ function drawBatch(gl: WebGLRenderer, scene: Scene, camera: Camera, batch: Drawa
   withBatch(gl, scene, batch, () => gl.render(scene, camera));
 }
 
-export async function warmUp(gl: WebGLRenderer, roots: Object3D[], camera: Camera, scene: Scene, alive: () => boolean = () => true) {
+/** Per warm-up timings (ms) for the hitch / hold traces (scripts/qa/hitch-trace.mjs reads window.__warm). */
+type WarmLog = { name: string; at: number; compile: number; restWait: number; pipelines: number; buffers: number; variants: number; cold: number };
+const warmLog: WarmLog[] = [];
+if (typeof window !== "undefined") (window as unknown as { __warm: WarmLog[] }).__warm = warmLog;
+
+export async function warmUp(gl: WebGLRenderer, roots: Object3D[], camera: Camera, scene: Scene, alive: () => boolean = () => true, name = "") {
+  const log: WarmLog = { name, at: Math.round(performance.now()), compile: 0, restWait: 0, pipelines: 0, buffers: 0, variants: 0, cold: 0 };
+  warmLog.push(log);
+  let tPhase = performance.now();
   const list: Drawable[] = [];
   // every renderable, including currently hidden ones (LOD / reach toggles show them later: drawn here
   // with visibility forced on for the warm-up draw)
@@ -274,8 +388,16 @@ export async function warmUp(gl: WebGLRenderer, roots: Object3D[], camera: Camer
     spend(performance.now() - t0);
   }
   await Promise.all(pending);
+  log.variants = reps.size;
+  log.compile = Math.round(performance.now() - tPhase);
+  tPhase = performance.now();
   // 2. pipelines: one draw per not-yet-drawn variant, at rest only (adaptive: back off after a slow frame)
-  const cold = [...reps].filter(([k]) => !warmed.has(k));
+  const pipes = new Map<string, Drawable>();
+  for (const [k, o] of reps) {
+    const pk = pipelineKey(gl, o, k);
+    if (!pipes.has(pk)) pipes.set(pk, o);
+  }
+  const cold = [...pipes].filter(([k]) => !warmed.has(k));
   // waiting for the camera to come to rest is budgeted per warm-up (i.e. per locale / staged layer), not
   // per draw: after MOTION_BUDGET ms of waiting in total the rest is drawn regardless, so a reveal (and
   // the `staging` hold the load gate waits on) can never be held up for long by scrolling (cf. #84)
@@ -283,13 +405,14 @@ export async function warmUp(gl: WebGLRenderer, roots: Object3D[], camera: Camer
   for (let i = 0; i < cold.length; ) {
     if (!alive()) return;
     // under the loader / for stills: all at once. Held at a gate: no waiting for rest (the camera is parked),
-    // but still a frame per batch (all at once put ~2500 geometries / 77 MB into one frame on the the hometown hop)
+    // but still a frame per batch (all at once put ~2500 geometries / 77 MB into one frame on the hometown hop)
     const unpaced = !load.critical || journey.capture || journey.shotP != null;
     if (unpaced) k = cold.length;
     else if (!rush() && budget > 0) {
       const w = performance.now();
       await whenSettled(budget);
       budget -= performance.now() - w;
+      log.restWait += Math.round(performance.now() - w);
     }
     const batch: typeof cold = [];
     for (let bytes = 0; i < cold.length && batch.length < k && (unpaced || bytes < 24e6 || !batch.length); i++) {
@@ -308,6 +431,9 @@ export async function warmUp(gl: WebGLRenderer, roots: Object3D[], camera: Camer
     const a = await nextFrame(), b = await nextFrame();
     k = b - a > 34 ? 1 : Math.min(8, k * 2);
   }
+  log.cold = cold.length;
+  log.pipelines = Math.round(performance.now() - tPhase);
+  tPhase = performance.now();
   // 3. everything else: buffers / VAOs / bounds, a few ms + ≤ 24 MB per frame
   let n = 8;
   for (let i = 0; i < list.length; ) {
@@ -320,7 +446,7 @@ export async function warmUp(gl: WebGLRenderer, roots: Object3D[], camera: Camer
       batch.push(o);
     }
     // under the loader / for stills: back to back; otherwise the shared frame budget — also while held at
-    // a gate, where back-to-back uploads put ~100 MB into one 65 ms frame on the the hometown hop
+    // a gate, where back-to-back uploads put ~100 MB into one 65 ms frame on the hometown hop
     const unpaced = !load.critical || journey.capture || journey.shotP != null;
     if (!unpaced) await slot();
     const s = performance.now();
@@ -330,6 +456,7 @@ export async function warmUp(gl: WebGLRenderer, roots: Object3D[], camera: Camer
     n = Math.max(1, Math.min(256, Math.round(ms < 2 ? n * 2 : ms > 6 ? n / 2 : n)));
     if (unpaced) await yieldToMain();
   }
+  log.buffers = Math.round(performance.now() - tPhase);
 }
 
 const released = new WeakSet<object>();
@@ -346,6 +473,7 @@ export function Staged({ token, name, children, counted = true, onShown }: { tok
   useLayoutEffect(() => {
     const root = ref.current;
     if (!token || !root) return;
+    meter(get().gl);
     let alive = true;
     registerLoad(
       (async () => {
@@ -360,7 +488,7 @@ export function Staged({ token, name, children, counted = true, onShown }: { tok
             await yieldToMain();
           }
           if (!alive) return;
-          await warmUp(gl, [...root.children], camera, scene, () => alive);
+          await warmUp(gl, [...root.children], camera, scene, () => alive, `${scope ?? ""}:${name ?? ""}`);
         } finally {
           // never leave content hidden: worst case it compiles on first draw
           if (alive) {

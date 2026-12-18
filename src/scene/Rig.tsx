@@ -1,4 +1,6 @@
 import { useFrame, useThree } from "@react-three/fiber";
+import { R6, R7, R9 } from "./look";
+import { R6_BOUNCE, R6_KEY, R7_BOUNCE, R7_KEY, R7_WARM } from "./lightDepth";
 import { load, markFirstFrame } from "../loadProgress";
 import { useLayoutEffect, useMemo } from "react";
 import { Color, DirectionalLight, Fog, HemisphereLight, PerspectiveCamera, Scene, Vector3 } from "three";
@@ -16,6 +18,7 @@ import { applyGlobeHooks } from "./globe/hooks";
 import { fromPathU } from "../story/direction";
 import { cityUniforms } from "./city/cityMaterial";
 import { applyGrade } from "./Grade";
+import { makeFrameClock } from "./frameClock";
 import { applyNight } from "./night";
 import { applyEnv, SUN_DIR, sunFor } from "./envMaps";
 import type { Sample } from "../story/timeline";
@@ -34,7 +37,7 @@ const smooth = (a: number, b: number, x: number) => {
 const _shiftC = new Vector3(), _pole = new Vector3();
 /**
  * The pack's optional globe shift (pack/types.ts GlobeShift; the client's pack: bugs.md #70, the final dive lands
- * on the far city, far from the the hometown origin): the globe, the bend centre and globe-beat cameras move together
+ * on the far city, far from the hometown origin): the globe, the bend centre and globe-beat cameras move together
  * by `offset`, so the dive's target is on top of the ball.
  */
 const SHIFT = PACK.globeShift;
@@ -130,7 +133,8 @@ export function applySample(s: Sample, camera: PerspectiveCamera, scene: Scene) 
   const sun = scene.getObjectByName("sun") as DirectionalLight | undefined;
   if (sun) {
     sun.color.copy(_sunCol);
-    sun.intensity = s.palette.sunIntensity;
+    // round 6 (lightDepth.ts): a stronger key by day, against the reduced sky fill
+    sun.intensity = s.palette.sunIntensity * (R6 ? 1 + (R7 ? R7_KEY : R6_KEY) * (1 - s.palette.night) : 1);
     followShadow(sun, s, camera);
   }
   // Skyline erect is driven by SCROLL p (intervals were mapped through the direction flag).
@@ -143,16 +147,36 @@ export function applySample(s: Sample, camera: PerspectiveCamera, scene: Scene) 
   if (hemi) {
     hemi.color.copy(s.palette.hemiSky);
     hemi.groundColor.copy(s.palette.hemiGround);
-    hemi.intensity = s.palette.hemiIntensity * 0.35; // HDRI carries the ambient now
+    // round 7: by day the bounce from below is the sun off warm facades and pavement
+    if (R7) hemi.groundColor.lerp(_warm.setRGB(R7_WARM[0], R7_WARM[1], R7_WARM[2]), 0.6 * (1 - s.palette.night));
+    hemi.intensity = s.palette.hemiIntensity * 0.35 * (R6 ? (R7 ? R7_BOUNCE : R6_BOUNCE) : 1); // HDRI carries the ambient now (round 6: more bounce, lightDepth.ts)
+    // round 9 (C, the client: "very hard to see what's in Times Square - it's a little too dark"): on the night beats the
+    // signage canyon is lit by its own screens and storefronts: a warm-magenta spill from below and a stronger fill,
+    // so the plaza, the street walls and the crowd read (still night: the sky and the upper floors stay dark)
+    if (R9) {
+      const e = nightEve(s.palette.night);
+      if (e > 0) {
+        hemi.groundColor.lerp(_spill.setRGB(R9_SPILL[0], R9_SPILL[1], R9_SPILL[2]), 0.55 * e);
+        hemi.intensity *= 1 + R9_FILL * e;
+      }
+    }
   }
   // the beat's HDRI (per place / time of day; crossfaded on travels between two: envMaps.applyEnv)
   applyEnv(scene, s);
-  scene.environmentIntensity = s.palette.envIntensity;
+  scene.environmentIntensity = s.palette.envIntensity * (R9 ? 1 + R9_ENV * nightEve(s.palette.night) : 1);
   applyGrade(s);
   applyGlobeHooks(camera);
 }
 
 const _sunCol = new Color();
+const _warm = new Color();
+const _spill = new Color();
+/** round 9: 0 by day / dusk, 1 at full night (the Times Square evening); the same ramp as Grade's evening bloom */
+export const nightEve = (n: number) => Math.min(1, Math.max(0, (n - 0.75) / 0.25));
+/** round 9 (C): the night canyon's sign / storefront spill (linear RGB) and how much it lifts the fill / environment */
+const R9_SPILL = [1.0, 0.55, 0.42] as const;
+const R9_FILL = 0.8;
+const R9_ENV = 0.8;
 let sunElev = 1; // palette.sunElev (sunset beats lower the sun)
 const _focus = new Vector3();
 /**
@@ -167,6 +191,11 @@ const _focus = new Vector3();
 const _lx = new Vector3();
 const _ly = new Vector3();
 const _lz = new Vector3();
+/** Above this altitude (u) the sun's shadow map is no longer re-rendered (followShadow). */
+export const SHADOW_STALE_ALT = 160;
+/** Shadow strength by altitude: full near the ground, 0 from SHADOW_STALE_ALT up (a stale map must never show). */
+export const shadowFade = (alt: number) => 1 - smooth(SHADOW_STALE_ALT * 0.75, SHADOW_STALE_ALT * 0.95, alt);
+const lastShadow = { px: NaN, py: NaN, pz: NaN, ext: NaN, lz: new Vector3(), n: 0, low: false };
 function followShadow(sun: DirectionalLight, s: Sample, camera: PerspectiveCamera) {
   const alt = Math.max(1, globeState.alt);
   const want = Math.min(220, Math.max(28, alt * 2.2 + s.pos.distanceTo(s.look) * 0.35));
@@ -185,6 +214,8 @@ function followShadow(sun: DirectionalLight, s: Sample, camera: PerspectiveCamer
   _focus.copy(_lx).multiplyScalar(px).addScaledVector(_ly, py).addScaledVector(_lz, pz);
   sun.target.position.copy(_focus);
   sun.position.copy(_focus).addScaledVector(_lz, 400);
+  // round 7e: PCSS penumbra scale for this frustum (UV per unit of light-space depth; contactShadows.ts)
+  if (R7) sun.shadow.radius = pcssRadius(cam.far - cam.near, ext * 2);
   if (cam.right !== ext) {
     cam.left = -ext;
     cam.right = ext;
@@ -195,15 +226,38 @@ function followShadow(sun: DirectionalLight, s: Sample, camera: PerspectiveCamer
   // Shadows only matter near the ground: in the air, stop RE-RENDERING the shadow map
   // instead of toggling castShadow — toggling changes every material's program key
   // (shadow count), so each globe climb / dive recompiled the scene (~140 ms hitches,
-  // bugs.md #36). The last map stays valid: the sun and the city don't move.
-  const low = alt < 160;
-  if (low && !sun.shadow.autoUpdate) sun.shadow.needsUpdate = true;
-  sun.shadow.autoUpdate = low;
+  // bugs.md #36). The map is only valid for the frustum it was drawn with (see the round-9 fade below).
+  const low = alt < SHADOW_STALE_ALT;
+  // round 9 (brief G, the client: "dark black splotches ... at the start of the fly-in"): above SHADOW_STALE_ALT the map is
+  // NOT re-rendered, but the frustum above keeps following the camera, so the last map drawn near the ground (the
+  // previous locale's streets, e.g. Times Square on the NYC climb) was re-projected over the next locale on the
+  // dive: a black, stair-stepped stain on the lake and the land. Fade the shadow out before the map goes stale
+  // (shadow.intensity is a uniform: no recompile) and back in once the dive is low enough to refresh it.
+  if (R7) sun.shadow.intensity = shadowFade(alt);
+  if (R7 && low && !journey.capture && journey.shotP == null) {
+    // round 7g (frame headroom): the frustum is texel-snapped, so at a hold it is usually unchanged from the last
+    // frame and only animated casters (walkers, wind) differ: refresh the map every other frame then (a walker's
+    // shadow lags ~0.2 px), every frame whenever the frustum moved (travel) or the sun turned
+    const moved = px !== lastShadow.px || py !== lastShadow.py || ext !== lastShadow.ext || Math.abs(pz - lastShadow.pz) > 0.01 || !_lz.equals(lastShadow.lz);
+    lastShadow.px = px;
+    lastShadow.py = py;
+    lastShadow.pz = pz;
+    lastShadow.ext = ext;
+    lastShadow.lz.copy(_lz);
+    sun.shadow.autoUpdate = false;
+    if (moved || ++lastShadow.n % 2 === 0 || !lastShadow.low) sun.shadow.needsUpdate = true;
+    lastShadow.low = true;
+  } else {
+    if (low && !sun.shadow.autoUpdate) sun.shadow.needsUpdate = true;
+    sun.shadow.autoUpdate = low;
+    lastShadow.low = false;
+  }
   sun.target.updateMatrixWorld();
   void camera;
 }
 
 export { SceneEnvironment } from "./envMaps";
+import { pcssRadius } from "./contactShadows";
 import { applyHandheld } from "./cameraFeel";
 
 export function Lights() {
@@ -235,8 +289,13 @@ export function Rig() {
   useLayoutEffect(() => {
     applySample(stepJourney(0), camera, scene);
     (window as unknown as { __camera?: PerspectiveCamera }).__camera ??= camera; // diagnostics (scripts/qa/drag-look.mjs)
+    (window as unknown as { __sceneLive?: unknown }).__sceneLive = scene; // diagnostics (scripts/qa/flyin-stain.mjs, live-mode bisects)
   }, [camera, scene]);
-  useFrame((_, dt) => {
+  const frameDt = useMemo(makeFrameClock, []);
+  useFrame((_, rawDt) => {
+    // round 10: the live loop steps by the frame's own timestamp (frameClock.ts: no judder from when the callback runs);
+    // captures / stills advance R3F by hand outside any frame and keep its delta
+    const dt = journey.capture || journey.shotP != null ? rawDt : frameDt(rawDt);
     if (!load.firstFrame) markFirstFrame(); // loadProgress: the canvas is drawing
     if (journey.captureTime != null) cityUniforms.uTime.value = journey.captureTime;
     else cityUniforms.uTime.value += Math.min(dt, 0.1); // ambient life; rAF pauses when the tab is hidden

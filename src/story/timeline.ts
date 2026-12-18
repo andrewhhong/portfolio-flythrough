@@ -50,6 +50,8 @@ export type ResolvedPalette = {
   /** depth-of-field strength multiplier (1 = the photographic default) */
   dofScale: number;
   aerial: number;
+  reflect: number;
+  ev: number;
   envIntensity: number;
   horizon: Color;
   stars: number;
@@ -326,6 +328,8 @@ export function buildTimeline(beats: Beat[], opts: { captionFade?: number } = {}
     tiltBlur: p.tiltBlur ?? 0.28,
     dofScale: p.dofScale ?? 1,
     aerial: p.aerial ?? 0,
+    reflect: p.reflect ?? 1,
+    ev: p.ev ?? 0,
     envIntensity: p.envIntensity ?? 0.9,
     horizon: new Color(p.horizon ?? p.fog),
     stars: p.stars ?? 0,
@@ -352,6 +356,8 @@ export function buildTimeline(beats: Beat[], opts: { captionFade?: number } = {}
     out.tiltBlur = a.tiltBlur + (b.tiltBlur - a.tiltBlur) * t;
     out.dofScale = a.dofScale + (b.dofScale - a.dofScale) * t;
     out.aerial = a.aerial + (b.aerial - a.aerial) * t;
+    out.reflect = a.reflect + (b.reflect - a.reflect) * t;
+    out.ev = a.ev + (b.ev - a.ev) * t;
     out.envIntensity = a.envIntensity + (b.envIntensity - a.envIntensity) * t;
     out.horizon.copy(a.horizon).lerp(b.horizon, t);
     out.stars = a.stars + (b.stars - a.stars) * t;
@@ -499,7 +505,7 @@ export function buildTimeline(beats: Beat[], opts: { captionFade?: number } = {}
         _fwd.normalize();
         const toward = Math.min(1, Math.max(0, _dir.dot(_tan) * 1.5));
         // no lean at globe altitude: the lean flattens the tangent (y × 0.35), so a near-vertical dive
-        // stared along its small sideways drift (the the far city dive looked at the school region, Nov 25)
+        // stared along its small sideways drift (the far city dive looked at the school region, Nov 25)
         const low = 1 - smootherstep((P.y - 150) / 450);
         const w = (beats[s.beat].calm ? 0 : LOOK_AHEAD) * Math.sin(Math.PI * f) ** 2 * toward * low;
         if (w > 1e-4) Lk.copy(P).addScaledVector(_dir.lerp(_fwd, w).normalize(), dist);

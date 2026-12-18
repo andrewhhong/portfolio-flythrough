@@ -99,7 +99,9 @@ function useLoadSequence() {
           // mounting a locale runs its main-thread setup in one React commit (placement, ground / life
           // geometry: 100-250 ms in the entry gate, nov26e #80): prefer a moment the camera is at rest (a reader
           // pausing, or the camera parked at a load gate), but only briefly: a prompt prefetch matters more (#84)
-          await whenSettled(4000);
+          // round 8: 0.8 s at most (was 4 s: a reader scrolling on never lets the camera rest, so each place mounted
+          // 4 s later than it could, and its gate held the camera instead; the trace shows no mount frame over 50 ms)
+          await whenSettled(800);
         }
         if (!alive) return;
         // the reader may have moved while we waited: take whichever place is nearest now
@@ -107,6 +109,7 @@ function useLoadSequence() {
         done.add(id);
         startTransition(() => setMounted((m) => new Set([...m, id]))); // time-sliced render: the mount yields to frames (nov26e #80)
         while (alive && !committed.current.has(id)) await new Promise((r) => setTimeout(r, 30));
+        performance.mark(`locale-mount:${id}`); // hitch / hold traces (scripts/qa/hitch-trace.mjs)
         const i = ORDER.indexOf(id);
         const ready = watch(i);
         // move on when this place is in, or as soon as the reader heads into a place that isn't mounted yet

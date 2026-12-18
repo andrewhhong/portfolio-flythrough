@@ -8,7 +8,7 @@
  * window grids). The depth test can't order exactly coplanar triangles, so which one wins flips
  * with every sub-pixel camera move: big roof patches and window bands that shimmer while
  * scrolling, invisible in a still frame. the college town: 54 overlapping pairs, 31 with identical tops
- * (the the lakefront park athletics hall's roof is two 17 m footprints overlapping by ~6,400 m²).
+ * (the lakefront park athletics hall's roof is two 17 m footprints overlapping by ~6,400 m²).
  *
  * Resolved generically, never per building, on the parts about to be extruded:
  *  - a part (almost) entirely inside another that doesn't rise above it (and doesn't start below

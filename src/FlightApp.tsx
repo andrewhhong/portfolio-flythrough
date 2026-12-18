@@ -3,7 +3,10 @@
  * and reduced-motion paths never download the 3D stack.
  */
 import { PrerenderResizeObserver } from "./prerender";
+import { installLightDepth } from "./scene/lightDepth";
 import { installAerialPerspective } from "./scene/aerialPerspective";
+import { installContactShadows } from "./scene/contactShadows";
+import { R7 } from "./scene/look";
 import { Canvas } from "@react-three/fiber";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { initScroll, journey, timeline } from "./journey";
@@ -23,6 +26,8 @@ import { Sky } from "./scene/Sky";
 import { DragLook } from "./ui/DragLook";
 
 installAerialPerspective(); // round 3: distance haze in every fogged material (before any program compiles)
+installContactShadows(); // round 7e: PCSS contact-hardening sun shadows (scene/contactShadows.ts; R7 only)
+installLightDepth(); // round 6: a clear-sky key-to-fill ratio (scene/lightDepth.ts; before any program compiles)
 
 /** Spike status pill: only shown when tiles were requested but aren't usable. */
 function TilesNotice() {
@@ -46,7 +51,7 @@ export default function Flight() {
       <div className="stage" ref={stage}>
         <Canvas
           className="scene"
-          shadows="soft"
+          shadows={R7 ? "basic" : "soft"} // R7: BasicShadowMap's raw depth feeds the PCSS getShadow (contactShadows.ts)
           aria-hidden="true"
           dpr={MAX_DPR}
           // the stage never changes height with mobile toolbars (styles.css), so the renderer only resizes on real size

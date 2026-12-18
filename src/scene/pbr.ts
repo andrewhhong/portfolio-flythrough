@@ -19,8 +19,10 @@ import {
   type WebGLRenderer,
 } from "three";
 import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
-import { R2, R3, R3_DEFINE } from "./look";
-import { registerLoad } from "../journey";
+import { R2, R3, R3_DEFINE, R7, R9 } from "./look";
+import { WET_ALPHA, reflectOn } from "./reflectMarks";
+import { journey, registerLoad, whenScrollUnlocked } from "../journey";
+import { whenIdle } from "./idle";
 
 export type MapKind = "color" | "normal" | "roughness";
 export type Slot = { value: Texture; ready: Promise<Texture> };
@@ -120,6 +122,37 @@ export function initTextures(gl: WebGLRenderer) {
   }
   setKtx2Ready();
   slots.forEach(start);
+  if (R7) void upgradeTextures();
+}
+
+/**
+ * Round 7b (B1): the street-level ground colour maps at 2K (public/assets/tex/hi, scripts/assets/fetch-cc0-hi.mjs),
+ * streamed in once the reader can scroll and the page is idle, and swapped into the 1K slots: detail goes low to high, the scroll gate never
+ * waits for them (detail loads), and stills (journey.capture) take them straight away. KTX2 only (the JPEG path
+ * stays at 1K); skipped under Save-Data.
+ */
+const HI_RES = ["Asphalt031", "PavingStones138", "Grass004"];
+async function upgradeTextures() {
+  const nav = typeof navigator !== "undefined" ? (navigator as Navigator & { connection?: { saveData?: boolean } }) : null;
+  if (!ktx2 || nav?.connection?.saveData) return;
+  if (!journey.capture) {
+    await whenScrollUnlocked(); // never ahead of the gate (round 7b loading check: +0.7 s at 9 Mbps when they raced it)
+    await whenIdle(6000);
+  }
+  for (const id of HI_RES) {
+    const s = slots.get(`${id}_color`);
+    if (!s) continue;
+    await registerLoad(
+      Promise.all([s.ready, ktx2.loadAsync(`${import.meta.env.BASE_URL}assets/tex/hi/${id}_color.ktx2`)]).then(([lo, hi]) => {
+        configure(hi, "color");
+        s.value = hi;
+        (listeners.get(`${id}_color`) ?? []).forEach((f) => f(hi));
+        lo.dispose();
+      }),
+      null,
+      { detail: true },
+    ).catch(() => undefined); // stays at 1K
+  }
 }
 
 function onReady(id: string, map: MapKind, f: (t: Texture) => void) {
@@ -136,7 +169,7 @@ function onReady(id: string, map: MapKind, f: (t: Texture) => void) {
  * normal (+ optional roughness), tinted. `scale` = texture repeats per unit
  * (1 unit = 10 m). Polygon offset tiers keep layered ground from z-fighting.
  */
-export function groundMaterial(o: { id: string; scale: number; tint?: string; rough?: boolean; roughness?: number; offset?: number; farFade?: boolean }) {
+export function groundMaterial(o: { id: string; scale: number; tint?: string; rough?: boolean; roughness?: number; offset?: number; farFade?: boolean; cover?: number }) {
   const m = new MeshStandardMaterial({
     color: o.tint ?? "#ffffff",
     roughness: o.roughness ?? 0.9,
@@ -187,6 +220,18 @@ export function groundMaterial(o: { id: string; scale: number; tint?: string; ro
             g *= 0.85 + 0.3 * fine;
             diffuseColor.rgb = mix(diffuseColor.rgb, g, ${macro.toFixed(2)});
             diffuseColor.rgb *= vec3(0.96, 0.97, 1.0); // less lime: real lawn is greyer than paint` : `diffuseColor.rgb *= 1.0 + ${macro.toFixed(2)} * ((big - 0.5) * 0.35 + (mid - 0.5) * 0.25 + (fine - 0.5) * 0.12);`}
+            ${R7 && o.cover ? `// round 7b (A5, land cover): "land" is a whole city's ground. From the air that is yards, verges, vacant
+            // lots and plazas, not one paving slab: lawn / scrub patches at 50–200 m (denser with the cover option), and the
+            // paving that is left pulled from the photo's tan to concrete grey
+            {
+              float l = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(l) * vec3(0.97, 0.98, 1.0), 0.6);
+              float n = gmF(vGxz * 0.05 + 2.3) * 0.6 + big * 0.25 + fine * 0.15;
+              float green = smoothstep(0.62 - 0.3 * ${o.cover.toFixed(2)}, 0.7 - 0.3 * ${o.cover.toFixed(2)}, n);
+              vec3 lawn = vec3(0.105, 0.135, 0.07) * (0.75 + 0.5 * mid) * mix(1.0, 1.35, smoothstep(0.6, 0.9, fine)); // turf, darker scrub, straw
+              lawn = mix(lawn, vec3(0.26, 0.24, 0.13), smoothstep(0.7, 0.95, big) * 0.6);
+              diffuseColor.rgb = mix(diffuseColor.rgb, lawn, green);
+            }` : ""}
           }`,
         );
     }
@@ -206,7 +251,7 @@ export function groundMaterial(o: { id: string; scale: number; tint?: string; ro
         .replace("mapN.xy *= normalScale;", "mapN.xy *= normalScale * (1.0 - farK);");
     }
   };
-  m.customProgramCacheKey = () => `ground-${o.id}-${o.scale}${o.farFade ? "-far" : ""}${R2 ? "-r2" : ""}`;
+  m.customProgramCacheKey = () => `ground-${o.id}-${o.scale}${o.farFade ? "-far" : ""}${R2 ? "-r2" : ""}${R7 && o.cover ? `-cover${o.cover}` : ""}`;
   return m;
 }
 
@@ -218,10 +263,13 @@ export function groundMaterial(o: { id: string; scale: number; tint?: string; ro
 // `flat` (optional, 0..1; default 0 = unchanged for every existing caller): blends the paving map toward its
 // own mean colour and softens its normal map, so the round cobbles under the slab grid stop showing and the
 // surface reads as smooth concrete flags / granite slabs (NYC sidewalks + the opening square plazas, round nov26e #86).
-export function concreteMaterial(o: { tint?: string; slab?: number; offset?: number; neutral?: boolean; flat?: number } = {}) {
+// `dir` (optional, round 7g, round 7 only): the street grid's direction in world xz. The flags (and their joints) run
+// along it instead of along the world axes: NYC's slabs are laid square to the curb, the Manhattan grid is 29° off.
+export function concreteMaterial(o: { tint?: string; slab?: number; offset?: number; neutral?: boolean; flat?: number; dir?: readonly [number, number] } = {}) {
   const slab = (o.slab ?? 0.15).toFixed(4);
   const m = groundMaterial({ id: "PavingStones138", scale: 2.4, tint: o.tint ?? "#c4c1ba", offset: o.offset });
   const flat = Math.min(1, Math.max(0, o.flat ?? 0));
+  const dir = R7 ? o.dir : undefined;
   if (flat) m.normalScale.setScalar(1 - 0.75 * flat);
   const prev = m.onBeforeCompile;
   m.onBeforeCompile = (s, r) => {
@@ -234,7 +282,7 @@ export function concreteMaterial(o: { tint?: string; slab?: number; offset?: num
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * textureLod(map, vec2(0.5), 12.0).rgb, ${flat.toFixed(3)});
         #endif` : ""}
         ${o.neutral ? "diffuseColor.rgb = vec3(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114))) * vec3(0.98, 0.99, 1.02); // grey granite, not tan cobble" : ""}
-        vec2 q = vGxz / ${slab};
+        vec2 q = ${dir ? `vec2(dot(vGxz, vec2(${dir[0].toFixed(6)}, ${dir[1].toFixed(6)})), dot(vGxz, vec2(${(-dir[1]).toFixed(6)}, ${dir[0].toFixed(6)})))` : "vGxz"} / ${slab};
         vec2 w = max(fwidth(q), vec2(1e-4));
         vec2 f = fract(q);
         vec2 jt = smoothstep(vec2(0.0), w * 1.5, f) * smoothstep(vec2(1.0), vec2(1.0) - w * 1.5, f);
@@ -246,7 +294,7 @@ export function concreteMaterial(o: { tint?: string; slab?: number; offset?: num
       }`,
     );
   };
-  m.customProgramCacheKey = () => `concrete-${slab}-${o.offset ?? 0}-${o.neutral ? 1 : 0}${flat ? `-f${flat}` : ""}`;
+  m.customProgramCacheKey = () => `concrete-${slab}-${o.offset ?? 0}-${o.neutral ? 1 : 0}${flat ? `-f${flat}` : ""}${dir ? `-d${dir[0].toFixed(4)}` : ""}`;
   return m;
 }
 
@@ -267,6 +315,7 @@ export function roadDetail(m: MeshStandardMaterial) {
   m.onBeforeCompile = (s, r) => {
     prev.call(m, s, r);
     s.uniforms.uWet = roadUniforms.uWet;
+    if (R7) s.uniforms.uReflect = reflectOn;
     s.fragmentShader = s.fragmentShader
       .replace(
         "#include <common>",
@@ -274,7 +323,7 @@ export function roadDetail(m: MeshStandardMaterial) {
         float rdH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float rdN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(rdH(i), rdH(i + vec2(1, 0)), f.x), mix(rdH(i + vec2(0, 1)), rdH(i + vec2(1, 1)), f.x), f.y); }
-        float rdWet = 0.0; uniform float uWet;
+        float rdWet = 0.0; uniform float uWet;${R7 ? " uniform float uReflect;" : ""}
         ${R3_DEFINE}`,
       )
       .replace(
@@ -293,8 +342,14 @@ export function roadDetail(m: MeshStandardMaterial) {
           // puddles
           float wetN = rdN(vGxz * 0.9 + 17.0) * 0.7 + rdN(vGxz * 3.1) * 0.3;
           // evening: more puddles + a general damp darkening (wet-ish asphalt)
+          #if ${R7 ? 1 : 0}
+          // round 7b (the client, Dec 16): no puddle masks: they mirrored the pale sky by day ("spilled paint") and read as
+          // camouflage blotches at dusk. Wet is now uniform: the asphalt darkens and its gloss rises with the evening
+          c *= 1.0 - 0.12 * uWet;
+          #else
           rdWet = smoothstep(0.66 - 0.2 * uWet, 0.72 - 0.2 * uWet, wetN) * mix(near, 1.0, 0.6 * uWet);
           c *= (1.0 - 0.32 * rdWet) * (1.0 - 0.18 * uWet);
+          #endif
           // manhole covers: one candidate per 3×3-unit cell
           vec2 cell = floor(vGxz / 3.0), fc = vGxz - cell * 3.0;
           vec2 at = vec2(0.6) + vec2(rdH(cell), rdH(cell + 7.1)) * 1.8;
@@ -324,16 +379,36 @@ export function roadDetail(m: MeshStandardMaterial) {
           }
           #endif
           diffuseColor.rgb = mix(diffuseColor.rgb, c, 0.35 + 0.65 * near);
+          ${R9 ? `// round 9 (K): roads are never one CG grey from the air: block-scale repaving (fresher, darker) and older,
+          // sun-bleached stretches, 20-60 m patches, kept at every distance (it is the mean that varies, nothing crawls)
+          {
+            float mac = rdN(vGxz * 0.11 + 13.0) * 0.6 + rdN(vGxz * 0.33 + 5.0) * 0.4;
+            diffuseColor.rgb *= mix(vec3(0.84, 0.85, 0.87), vec3(1.1, 1.08, 1.04), smoothstep(0.25, 0.75, mac));
+          }` : ""}
         }`,
       )
       .replace(
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(mix(roughnessFactor, 0.45, uWet * 0.6), 0.08, rdWet); // damp sheen picks up the signage`,
+        roughnessFactor = mix(mix(roughnessFactor, ${R7 ? "0.38" : "0.45"}, uWet * 0.6), 0.08, rdWet); // damp sheen picks up the signage`,
+      );
+    // round 9 (C): at night the street is lit by the signs and storefronts around it (a soft warm wash, uniform: no blotches)
+    if (R9)
+      s.fragmentShader = s.fragmentShader.replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.78, 0.66) * 0.55 * uWet;`,
+      );
+    // round 7 (B3): on wet evenings the puddles mark the frame for the screen-space reflection (the signs mirror in them)
+    if (R7)
+      s.fragmentShader = s.fragmentShader.replace(
+        "#include <dithering_fragment>",
+        `#include <dithering_fragment>
+        if (uReflect > 0.5 && uWet > 0.3) gl_FragColor.a = ${WET_ALPHA.toFixed(3)}; // round 7b: all of the wet asphalt (the reflection only adds light)`,
       );
   };
   const key = m.customProgramCacheKey();
-  m.customProgramCacheKey = () => `${key}-road${R3 ? "-r3" : ""}`;
+  m.customProgramCacheKey = () => `${key}-road${R3 ? "-r3" : ""}${R7 ? "-r7" : ""}${R9 ? "-r9" : ""}`;
   return m;
 }
 
@@ -440,7 +515,38 @@ export function epoxyGravel(m: MeshStandardMaterial) {
 }
 
 /**
- * Suburban lawn mowing tone (dec2; the the hometown aerial shows it): each ~22 m "yard" cell is mown along x or z
+ * Round 7g (A4 street level): the granite curb as a miniature photo shows it. The curb ribbon's across coordinate
+ * (uv.y, streetsBuild: -1 at the roadway edge, +1 on the sidewalk side) shades a shadowed drop face and gutter on
+ * the road side, a lit arris, then the granite top; once the 35 cm strip is under ~2 px it melts to its mean tone.
+ * Round 7 only.
+ */
+export function curbProfile(m: MeshStandardMaterial) {
+  if (!R7) return m;
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (s, r) => {
+    prev.call(m, s, r);
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying float vCurb;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvCurb = uv.y;");
+    s.fragmentShader = s.fragmentShader.replace("#include <common>", "#include <common>\nvarying float vCurb;").replace(
+      "#include <color_fragment>",
+      `#include <color_fragment>
+      {
+        float cw = max(fwidth(vCurb), 1e-4);
+        float face = 1.0 - smoothstep(-0.45 - cw, -0.45 + cw, vCurb);             // the drop face + gutter, in shade
+        float arris = smoothstep(-0.45 - cw, -0.45 + cw, vCurb) * (1.0 - smoothstep(-0.3 - cw, -0.3 + cw, vCurb)); // the lit edge
+        float k = mix(1.0, 0.42, face) * mix(1.0, 1.18, arris);
+        diffuseColor.rgb *= mix(k, 0.86, smoothstep(0.5, 1.0, cw));            // under ~2 px: the strip's mean
+      }`,
+    );
+  };
+  const key = m.customProgramCacheKey();
+  m.customProgramCacheKey = () => `${key}-curb7g`;
+  return m;
+}
+
+/**
+ * Suburban lawn mowing tone (dec2; the hometown aerial shows it): each ~22 m "yard" cell is mown along x or z
  * with its own phase (0.8 m passes, light / dark), fading out toward the cell edges so cells never seam, plus a
  * smooth ~30 m tone drift. Deliberately faint (±3 % stripes, ±3 % tone) and low frequency; the stripes fade
  * out once a pass is under ~3 px (the derivatives), so the far lawn is the old flat tone and nothing crawls in a

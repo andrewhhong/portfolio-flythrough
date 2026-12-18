@@ -8,6 +8,7 @@
  */
 import Lenis from "lenis";
 import { spring } from "./spring";
+import { frameTimeMs } from "./scene/frameClock";
 import { maxSpeed, rateAt, rateTable } from "./story/motionRate";
 import { onStableHeight, stableHeight } from "./viewport";
 import { gsap } from "gsap";
@@ -278,10 +279,23 @@ export function stepJourney(dt: number): Sample {
 
 /** Wire Lenis + ScrollTrigger to the flight section. Returns a cleanup. */
 let scrollLocked = false;
+let everLocked = false;
+let unlocked!: () => void;
+const unlockedP = new Promise<void>((r) => (unlocked = r));
+/**
+ * Round 7b: resolves once the reader can scroll (the loader's hand-off), or at once if the page never locked: deferred
+ * refinements (the 2K textures) wait for it, so they never compete with the critical loads behind the gate.
+ */
+export function whenScrollUnlocked(): Promise<void> {
+  if (!everLocked && !scrollLocked) setTimeout(() => !everLocked && unlocked(), 3000); // never gated (no loader)
+  return unlockedP;
+}
 /** While the loader covers the page the story can't be scrolled (round nov26a: no landing mid-flight). */
 export function setScrollLocked(v: boolean) {
   // the loader's first hand-off: the reader can scroll (scripts/qa/tour-warm.mjs times click → this mark)
   if (!v && scrollLocked && typeof performance !== "undefined" && !performance.getEntriesByName("scroll-unlocked").length) performance.mark("scroll-unlocked");
+  if (v) everLocked = true;
+  else if (scrollLocked) unlocked();
   scrollLocked = v;
   if (typeof document !== "undefined") document.documentElement.classList.toggle("scroll-locked", v);
   if (v) active?.lenis.stop();
@@ -299,7 +313,8 @@ export function initScroll(flight: HTMLElement, opts: { keepPosition?: boolean }
   if (scrollLocked) lenis.stop();
   Object.assign(window as unknown as Record<string, unknown>, { __lenis: lenis, __lenisN: ((window as unknown as { __lenisN?: number }).__lenisN ?? 0) + 1 }); // diagnostics (scrolljump.mjs)
   lenis.on("scroll", ScrollTrigger.update);
-  const raf = (time: number) => lenis.raf(time * 1000);
+  // round 10: Lenis eases the wheel by the frame's own timestamp (frameClock.ts), not gsap's tick-time clock read
+  const raf = (time: number) => lenis.raf(frameTimeMs(time * 1000));
   gsap.ticker.add(raf);
   gsap.ticker.lagSmoothing(0);
 
@@ -380,6 +395,7 @@ if (typeof window !== "undefined") {
   (window as unknown as { __ready: () => boolean }).__ready = () => isReady() && (!load.gating || load.eager || ALL_LOCALES.every((l) => load.localeReady.has(l)));
   (window as unknown as { __p: () => number }).__p = () => journey.p; // frame-time traces (scripts/qa/trace.mjs)
   (window as unknown as { __rawP: () => number }).__rawP = () => journey.rawP; // scroll robustness (scripts/qa/scrolljump.mjs)
+  (window as unknown as { __holding: () => Place | null }).__holding = () => load.holding; // hitch traces (scripts/qa/hitch-trace.mjs)
   (window as unknown as { __story: unknown }).__story = {
     beats: timeline.beats.map((b, i) => ({ id: b.id, block: b.block, caption: !!b.caption, holdMid: timeline.holdMid(i), lastVia: b.via?.at(-1)?.pos ?? null, firstKey: b.keys[0].pos, ...timeline.ranges[i] })),
     /** camera position at scroll u (scripts/qa/shimmer-gate.mjs finds where a descent ends) */

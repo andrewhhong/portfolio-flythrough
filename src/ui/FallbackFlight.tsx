@@ -7,6 +7,9 @@
  * frames, so a scroll seek decodes at most 4 frames) → full-length GIF only if neither can play at all
  * (bugs.md #65: on iPhones the video failed — no 206 for Range — and the 15 MB GIF, which runs on its
  * own clock, froze early).
+ * Round 10 (workstream M): where WebCodecs exists (iOS Safari 16.4+, Chrome) the scrub doesn't seek a <video> at all:
+ * src/ui/fallbackDecoder.ts decodes the same H.264 frames ahead of the scroll into a canvas (iOS serializes slow
+ * seeks, so the <video> scrub stepped). The <video> path stays as its fallback (and `?scrub=video` forces it).
  */
 import { TripsRow } from "./TripsUI";
 import { useEffect, useRef, useState } from "react";
@@ -15,6 +18,7 @@ import { storyLabel } from "../story/direction";
 import { InfoLayer } from "./InfoLayer";
 import { Captions, Progress } from "./Overlay";
 import { stableVh } from "../viewport";
+import { DecodedFlight } from "./fallbackDecoder";
 
 const BASE = `${import.meta.env.BASE_URL}fallback/`;
 export const FALLBACK = {
@@ -22,6 +26,7 @@ export const FALLBACK = {
   mp4: `${BASE}flight.mp4`,
   gif: `${BASE}flight.gif`,
   poster: `${BASE}poster.webp`,
+  frames: `${BASE}frames/`,
   still: (beat: string) => `${BASE}stills/${beat}.webp`,
 };
 
@@ -31,17 +36,33 @@ function canPlayVideo() {
   return !!(v.canPlayType('video/mp4; codecs="avc1.4d4028"') || v.canPlayType('video/webm; codecs="vp9"') || v.canPlayType("video/mp4"));
 }
 
-/** Where the video should be for the current scroll (the recording is linear in reading progress). */
-function targetTime(v: HTMLVideoElement) {
-  const p = journey.direction === "rewind" ? journey.p : 1 - journey.p;
-  return p * (v.duration - 0.05);
+/** Can this browser decode the recording itself (WebCodecs)? `?scrub=video` forces the <video> path (QA / A-B). */
+function canDecode() {
+  if (new URLSearchParams(location.search).get("scrub") === "video") return false;
+  return typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function";
 }
+
+/** Reading progress through the recording (it is linear in reading progress). */
+const recP = () => (journey.direction === "rewind" ? journey.p : 1 - journey.p);
+
+/** Where the video should be for the current scroll. */
+function targetTime(v: HTMLVideoElement) {
+  return recP() * (v.duration - 0.05);
+}
+
+type Mode = "decoder" | "video" | "gif";
 
 export function FallbackFlight({ reason, vhPerWeight }: { reason: "no-webgl" | "device" | "forced"; vhPerWeight: number }) {
   const section = useRef<HTMLElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const img = useRef<HTMLImageElement>(null);
-  const [gif, setGif] = useState(() => !canPlayVideo());
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const decoded = useRef<DecodedFlight | null>(null);
+  const [mode, setMode] = useState<Mode>(() => (canDecode() ? "decoder" : canPlayVideo() ? "video" : "gif"));
+  const [painted, setPainted] = useState(false); // decoder: the canvas has a frame (until then the poster shows)
+  const paintedOnce = useRef(false);
+  const gif = mode === "gif";
+  const setGif = (on: boolean) => on && setMode("gif");
   const scrollCleanup = useRef<(() => void) | null>(null);
   /** watchdog: when the current seek started, when the video last had a frame, reload budget */
   const health = useRef({ seekAt: 0, okAt: performance.now(), everOk: false, failedHidden: false, reloads: [] as number[], primed: false });
@@ -93,6 +114,33 @@ export function FallbackFlight({ reason, vhPerWeight }: { reason: "no-webgl" | "
     else health.current.failedHidden = true;
   };
 
+  // the decoded-canvas scrub (round 10): any failure drops to the <video> scrub
+  useEffect(() => {
+    if (mode !== "decoder" || !canvas.current) return;
+    const log = (m: string) => journey.debug && console.info("[fallback]", m);
+    const d = new DecodedFlight(canvas.current, FALLBACK.frames, (why) => {
+      log(`decoder path failed (${why}): using the <video> scrub`);
+      decoded.current = null;
+      setMode(canPlayVideo() ? "video" : "gif");
+    }, log);
+    decoded.current = d;
+    return () => {
+      d.destroy();
+      if (decoded.current === d) decoded.current = null;
+    };
+  }, [mode]);
+
+  // scripts/qa/fallback-scrub-perf.mjs: what the scrub shows (recording position, seconds) vs what it wants
+  useEffect(() => {
+    (window as unknown as { __fallbackShown: () => unknown }).__fallbackShown = () => {
+      const d = decoded.current;
+      if (mode !== "decoder" || !d?.index) return { mode };
+      const ix = d.index;
+      if (journey.debug) (window as unknown as { __fallbackKill: () => void }).__fallbackKill = () => d.killDecoderForTest();
+      return { mode, t: d.shownF / ix.fps, target: d.targetF / ix.fps, duration: ix.frames / ix.fps, fps: ix.fps, n: d.drawn, lat: d.lat, st: d.state(), resetLat: () => (d.lat = []) };
+    };
+  }, [mode]);
+
   // back from another app / tab, or restored from the back-forward cache (bugs.md #66: Chrome on iOS
   // froze after switching away): re-attach scroll if restored, re-measure, re-sync the video and
   // reload it if it's stalled or errored; restart the GIF
@@ -104,6 +152,7 @@ export function FallbackFlight({ reason, vhPerWeight }: { reason: "no-webgl" | "
         scrollCleanup.current = initScroll(section.current, { keepPosition: true });
       }
       refreshScroll();
+      decoded.current?.resume();
       const v = video.current;
       if (v) {
         const dead = health.current.failedHidden || !!v.error || v.networkState === HTMLMediaElement.NETWORK_NO_SOURCE || v.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || v.seeking;
@@ -133,7 +182,7 @@ export function FallbackFlight({ reason, vhPerWeight }: { reason: "no-webgl" | "
       window.removeEventListener("pageshow", onShow);
       window.removeEventListener("focus", onFocus);
     };
-  }, [gif]);
+  }, [mode]);
 
   useEffect(() => {
     const v = video.current;
@@ -144,7 +193,7 @@ export function FallbackFlight({ reason, vhPerWeight }: { reason: "no-webgl" | "
       v.removeEventListener("loadedmetadata", prime);
       window.removeEventListener("touchstart", prime);
     };
-  }, [gif]);
+  }, [mode]);
 
   useEffect(() => {
     let id = 0;
@@ -152,7 +201,11 @@ export function FallbackFlight({ reason, vhPerWeight }: { reason: "no-webgl" | "
     const tick = (now: number) => {
       stepJourney((now - last) / 1000); // drives captions / info / progress listeners
       last = now;
-      const v = video.current, h = health.current;
+      const v = video.current, h = health.current, d = decoded.current;
+      if (d?.index && document.visibilityState === "visible") {
+        d.update(recP() * (d.index.frames - 1));
+        if (d.drawn && !paintedOnce.current) ((paintedOnce.current = true), setPainted(true));
+      }
       if (v && document.visibilityState === "visible") {
         if (v.readyState >= 2 && !v.seeking) ((h.okAt = now), (h.everOk = true));
         if (v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0) {
@@ -184,7 +237,13 @@ export function FallbackFlight({ reason, vhPerWeight }: { reason: "no-webgl" | "
       aria-label={storyLabel(journey.direction)}
     >
       <div className="stage">
-        {gif ? (
+        {mode === "decoder" ? (
+          <>
+            {/* the poster (also index.html's first paint) until the first decoded frame, which fades in over it */}
+            <img className="fallback-media" src={FALLBACK.poster} alt="" aria-hidden="true" />
+            <canvas ref={canvas} className="fallback-media" style={{ opacity: painted ? 1 : 0, transition: "opacity 0.35s ease-out" }} aria-hidden="true" />
+          </>
+        ) : gif ? (
           <img ref={img} className="fallback-media" src={FALLBACK.gif} alt="" aria-hidden="true" />
         ) : (
           <video

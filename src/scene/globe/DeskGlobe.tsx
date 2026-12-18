@@ -12,6 +12,7 @@ import { registerLoad } from "../../journey";
 import { GLOBE_CENTER, GLOBE_RADIUS as R } from "../../story/stage";
 import { LOCALES, type LocaleId } from "../../story/geo";
 import { curveUniforms } from "../curve";
+import { warmUp } from "../Precompile";
 import { toBall } from "./arcs";
 import { globeHooks } from "./hooks";
 import { globeState, biasGlobeMap, globeMapUniforms } from "./globeState";
@@ -80,6 +81,16 @@ function CityClusters() {
     globeHooks.add(h);
     return () => void globeHooks.delete(h);
   }, [mesh]);
+  // round 10: hidden until the globe, so its program (instanced + instance colours) linked on the first globe frame
+  // that drew it: a 48 ms frame on the hop toward Chicago (scripts/qa/scroll-perf.mjs). Warm it at mount (compile +
+  // one offscreen draw; not <Staged>, whose curved-world patch must not reach the globe).
+  const get = useThree((s) => s.get);
+  useEffect(() => {
+    let alive = true;
+    const { gl, scene, camera } = get();
+    void warmUp(gl, [mesh], camera, scene, () => alive, "globe:city-clusters").catch(() => undefined);
+    return () => void (alive = false);
+  }, [mesh, get]);
   return <primitive object={mesh} />;
 }
 
@@ -144,7 +155,7 @@ export function DeskGlobe() {
       prevSpin.copy(globeState.spin);
       prevT = now;
       spinUniforms.uSpinK.value = spinSoftness(rate, omega);
-      // bugs.md #70: the whole desk globe follows the shift that puts its pole under the the far city frame
+      // bugs.md #70: the whole desk globe follows the shift that puts its pole under the far city frame
       root.current?.position.set(C[0] + globeState.shift.x, C[1] + globeState.shift.y, C[2] + globeState.shift.z);
     };
     globeHooks.add(h);

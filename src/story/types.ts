@@ -47,6 +47,12 @@ export type Palette = {
   /** High-aerial clarity 0..1 (round 4): widens the focal plane and eases the tilt band / bokeh so real building
    *  shapes read from altitude, while close / street beats keep the full miniature blur. */
   aerial?: number;
+  /** Round 7g: 0 = nothing in this beat can reflect (no water, dry streets), so the screen-space reflection pass is
+   *  skipped (default 1). Blended like the rest; the pass runs whenever the blend is above 0. */
+  reflect?: number;
+  /** Photographic exposure in stops (round 5, default 0): applied before the filmic curve, so a bright aerial can be
+   *  exposed for its sunlit roofs the way a photographer would, instead of clipping them. */
+  ev?: number;
   /** HDRI image-based-lighting strength. */
   envIntensity?: number;
   /** Sky dome colour at the horizon (sunset glow); defaults to the fog colour. `sky` is the zenith. */

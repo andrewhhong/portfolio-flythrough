@@ -131,6 +131,7 @@ function filter(key: string, d: { data: Uint16Array; W: number; H: number }) {
   pm.dispose();
   ready.set(key, { rt, used: performance.now() });
   evict();
+  prewarmBlend();
 }
 /** drop the least-recently-used environments beyond LRU_MAX (never one in use this frame) */
 function evict() {
@@ -177,8 +178,7 @@ const FACE_DIR = [
   "vec3(1.0, -tc, -sc)", "vec3(-1.0, -tc, sc)", "vec3(sc, 1.0, tc)", "vec3(sc, -1.0, -tc)", "vec3(sc, -tc, 1.0)", "vec3(-sc, -tc, -1.0)",
 ];
 let blend: { rt: WebGLCubeRenderTarget; mat: ShaderMaterial; scene: Scene; cam: OrthographicCamera; key: string } | null = null;
-function blended(a: string, b: string, t: number): Texture {
-  const A = ready.get(a)!.rt, B = ready.get(b)!.rt;
+function makeBlend(A: WebGLRenderTarget) {
   if (!blend) {
     const size = A.width;
     const rt = new WebGLCubeRenderTarget(size, { type: HalfFloatType, colorSpace: LinearSRGBColorSpace, generateMipmaps: false, depthBuffer: false, minFilter: A.texture.minFilter, magFilter: LinearFilter });
@@ -201,6 +201,24 @@ function blended(a: string, b: string, t: number): Texture {
     scene.add(new Mesh(new PlaneGeometry(1, 1), mat));
     blend = { rt, mat, scene, cam: new OrthographicCamera(), key: "" };
   }
+  return blend;
+}
+/**
+ * round 10: build the cross-fade and compile its program as soon as a second HDRI is in (KHR_parallel_shader_compile:
+ * off the main thread), bound to its cube target so the key is the one the blend draws with. Built lazily on the first
+ * mix instead, it linked synchronously mid-scroll (the first travel between two skies, around Broadway).
+ */
+function prewarmBlend() {
+  if (blend || !gl || ready.size < 2) return;
+  const b = makeBlend([...ready.values()][0].rt);
+  const prev = gl.getRenderTarget(), prevFace = gl.getActiveCubeFace(), prevMip = gl.getActiveMipmapLevel();
+  gl.setRenderTarget(b.rt, 0, 0);
+  void gl.compileAsync(b.scene, b.cam).catch(() => undefined);
+  gl.setRenderTarget(prev, prevFace, prevMip);
+}
+function blended(a: string, b: string, t: number): Texture {
+  const A = ready.get(a)!.rt, B = ready.get(b)!.rt;
+  const blend = makeBlend(A);
   const k = `${a}|${b}|${t.toFixed(3)}`;
   if (blend.key !== k) {
     blend.key = k;

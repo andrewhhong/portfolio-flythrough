@@ -11,11 +11,11 @@ const arg = (k, d) => {
 const base = arg("url", "http://127.0.0.1:5173");
 const dir = arg("dir", "rewind");
 const out = arg("out", "shots");
-const w = +arg("w", 1440), h = +arg("h", 900);
+const w = +arg("w", 1440), h = +arg("h", 900), dpr = +arg("dpr", 1); // --dpr=2: retina, as on a Mac display
 await mkdir(out, { recursive: true });
 
 const browser = await chromium.launch({ channel: "chrome", args: ["--use-angle=metal", "--enable-gpu"] });
-const page = await browser.newPage({ viewport: { width: w, height: h } });
+const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: dpr });
 const errors = [];
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 page.on("pageerror", (e) => errors.push(String(e)));

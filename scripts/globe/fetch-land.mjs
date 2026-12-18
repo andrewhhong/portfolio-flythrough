@@ -67,7 +67,7 @@ const rings = [];
 const polysOf = (g) => (g.type === "Polygon" ? [g.coordinates] : g.coordinates);
 const land = await load("ne_50m_land");
 for (const f of land.features) for (const poly of polysOf(f.geometry)) for (const r of poly) rings.push(quant(r));
-// lakes: permanent lakes / reservoirs ≥ 250 km² (Lake Winnebago, north-west of the the far city dive, is ~300 km² at 1:50m);
+// lakes: permanent lakes / reservoirs ≥ 250 km² (Lake Winnebago, north-west of the far city dive, is ~300 km² at 1:50m);
 // NE's "Alkaline Lake" class (dry salt pans: Lake Eyre etc.) stays land
 const lakes = await load("ne_50m_lakes");
 let nl = 0;

@@ -7,6 +7,7 @@
 import { BufferAttribute, BufferGeometry, Color, SRGBColorSpace, ShapeUtils, Vector2 } from "three";
 import { MAT, materialClass, type Building } from "./massingData";
 import { deconflict, type DeconflictStats } from "./coplanar";
+import { isR7, isR9 } from "../look";
 
 export const KIND = { roof: 0, masonry: 1, glass: 2 } as const;
 /**
@@ -44,11 +45,23 @@ export function towerRoof(seed: number): Color {
 }
 /** Facade-kind code for a roof with a measured colour (the city shader treats it as albedo). */
 export const KIND_MEASURED_ROOF = -1;
+/** Round 7h: the Blender heroes' trim (fins, ledges, parapets, rooftop plant): plain vertex colour, no facade / roof texture. */
+export const KIND_TRIM = -2;
+/** Round 7h: a hero tower's top coping, with a warm floodlight wash at night. */
+export const KIND_TRIM_LIT = -3;
 
 
 const MASONRY = ["#bda78b", "#a96d53", "#cbb999", "#8f7b6a", "#d6c8ae", "#9ea0a2", "#b58a6a", "#c4a487"].map((c) => new Color(c));
 const GLASS = ["#7f94a8", "#94a4af", "#6f8698", "#8a9aa0"].map((c) => new Color(c));
 const ROOF = ["#7a736c", "#8b827a", "#6e6a66"].map((c) => new Color(c));
+/**
+ * Round 9: the suburbs' houses. Pitched houses all drew from the
+ * masonry palette (mostly tan / brown), so every block read as one beige estate. Suburban
+ * houses are painted siding (white, cream, greys, the odd blue-grey or sage), red and brown brick, some stucco; roofs
+ * asphalt shingle, mostly charcoal and weathered brown-grey.
+ */
+const HOUSE_R9 = ["#eceae3", "#e7e1d2", "#d9d6cf", "#c9c6bd", "#a9b0b4", "#b9bba6", "#9a5b47", "#8a6a55", "#e2d5b8", "#f0eee8", "#7e8a8e", "#b58a6a"].map((c) => new Color().setStyle(c, SRGBColorSpace));
+const SHINGLE_R9 = ["#3a3b3d", "#45423f", "#55514c", "#2f3031", "#5e5a55", "#4a4038"].map((c) => new Color().setStyle(c, SRGBColorSpace));
 
 function hash(n: number) {
   const s = Math.sin(n * 91.7 + 13.1) * 43758.5453;
@@ -93,6 +106,22 @@ function withTiers(b: Building, i: number): Building[] {
   ];
 }
 
+/** Round 7d (A1): projecting cornice: how far it stands out from the wall and how deep it is (units). */
+export const CORNICE_OUT = 0.08;
+export const CORNICE_H = 0.06;
+/**
+ * Round 7d (A1, "cornice geometry; the shader cornice band stays"): a real projecting cornice on flat-roofed
+ * masonry buildings (the ones with a parapet), so the roof edge throws a shadow line down the facade the way a
+ * miniature's cornice does. Glass / curtain-wall towers, heroes, pitched roofs and the far LOD: none; about one
+ * masonry building in four (modern / plain) has none either.
+ */
+export function corniceOf(b: Building, pidI: number, seed: number, par: number): boolean {
+  if (par <= 0 || !isR7()) return false;
+  const mat = materialClass(b.flags);
+  if (mat === MAT.glass || (mat === MAT.unknown && b.heightM >= 110 && seed > 0.25)) return false;
+  return hash(pidI * 13 + 1) >= 0.25;
+}
+
 /** Parapet wall thickness (units): the inner face sits this far inside the outer wall (bugs.md #67). */
 export const PARAPET_T = 0.02;
 
@@ -104,6 +133,9 @@ export type MassingOpts = {
   /** Far LOD (the NYC surround, thousands of buildings km away): no parapet faces (they'd triple the
    *  vertex count for a rim that's sub-pixel at that range). */
   lite?: boolean;
+  /** Round 7l: parts of the source buildings it picks go into their own chunks (keys prefixed `split:`), built in the
+   *  same pass, so every part keeps its index-based hashes and deconfliction (a stand-in the caller can hide). */
+  split?: (b: Building) => boolean;
 };
 
 /** The parts buildMassing extrudes: setback tiers expanded, coplanar overlaps resolved; src = source index. */
@@ -130,7 +162,66 @@ export function massingParts(buildings: Building[], include: (b: Building) => bo
   return { parts, src, pid };
 }
 
+function inRing(x: number, z: number, r: Float32Array): boolean {
+  let inside = false;
+  for (let i = 0, n = r.length / 2, j = n - 1; i < n; j = i++) {
+    const xi = r[i * 2], zi = r[i * 2 + 1], xj = r[j * 2], zj = r[j * 2 + 1];
+    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Which edges of a footprint (walls' order) face open air: probes just outside each edge must not land in any
+ * other input footprint (its own source excluded: setback tiers), excluded heroes included. A cornice only runs
+ * along exposed walls; along a party wall it would push into the neighbour (or a hero like a hero landmark).
+ */
+const GRID = 2; // neighbour-grid cell (units)
+const cellKey = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768);
+
+function exposedEdges(X: Float32Array, Z: Float32Array, NX: Float32Array, NZ: Float32Array, self: number, grid: Map<number, number[]>, all: Building[]): boolean[] {
+  const n = X.length;
+  const out: boolean[] = [];
+  for (let e = 0; e < n; e++) {
+    const e2 = (e + 1) % n;
+    let open = true;
+    for (const t of [0.2, 0.5, 0.8]) {
+      const px = X[e] + (X[e2] - X[e]) * t + NX[e] * 0.12, pz = Z[e] + (Z[e2] - Z[e]) * t + NZ[e] * 0.12;
+      for (const j of grid.get(cellKey(Math.floor(px / GRID), Math.floor(pz / GRID))) ?? []) {
+        if (j !== self && inRing(px, pz, all[j].ring)) {
+          open = false;
+          break;
+        }
+      }
+      if (!open) break;
+    }
+    out.push(open);
+  }
+  return out;
+}
+
 export function buildMassing(buildings: Building[], growth: Float32Array, include: (b: Building) => boolean, tile = 80, roofRgb?: Uint8Array | null, opts: MassingOpts = {}): Chunk[] {
+  const input = buildings;
+  let grid: Map<number, number[]> | null = null;
+  const gridOf = () => {
+    if (grid) return grid;
+    grid = new Map();
+    input.forEach((b, j) => {
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (let q = 0; q < b.ring.length; q += 2) {
+        x0 = Math.min(x0, b.ring[q]); x1 = Math.max(x1, b.ring[q]);
+        z0 = Math.min(z0, b.ring[q + 1]); z1 = Math.max(z1, b.ring[q + 1]);
+      }
+      for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++)
+        for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) {
+          const k = cellKey(gx, gz);
+          const arr = grid!.get(k);
+          if (arr) arr.push(j);
+          else grid!.set(k, [j]);
+        }
+    });
+    return grid;
+  };
   // expand setback tiers (parts keep their source index for growth / seed)
   const { parts, src, pid } = massingParts(buildings, include, opts); // pid: part index before any drop (stable per-part hashes)
   const srcGrowth = growth;
@@ -140,10 +231,61 @@ export function buildMassing(buildings: Building[], growth: Float32Array, includ
     growth[j * 2 + 1] = srcGrowth[i * 2 + 1];
   });
   buildings = parts;
+  // round 7d (A1): each corniced part's outline in walls' order, its outward offset (mitred where both edges are
+  // exposed, flush with the party wall where only one is) and which edges carry the cornice
+  type Cornice = { X: Float32Array; Z: Float32Array; NX: Float32Array; NZ: Float32Array; OX: Float32Array; OZ: Float32Array; open: boolean[]; count: number };
+  const cornices = new Map<number, Cornice>();
+  const corniceRing = (i: number): Cornice | null => {
+    if (cornices.has(i)) return cornices.get(i)!;
+    const b = buildings[i];
+    const par = opts.lite ? 0 : parapetOf(b, pid[i]);
+    if (!corniceOf(b, pid[i], b.seed ?? hash(src[i] ?? pid[i]), par)) return null;
+    const r = b.ring;
+    const n = r.length / 2;
+    let A = 0;
+    for (let k = 0; k < n; k++) {
+      const k2 = (k + 1) % n;
+      A += r[k * 2] * r[k2 * 2 + 1] - r[k2 * 2] * r[k * 2 + 1];
+    }
+    const flip = A < 0;
+    const X = new Float32Array(n), Z = new Float32Array(n), NX = new Float32Array(n), NZ = new Float32Array(n);
+    for (let e = 0; e < n; e++) {
+      const a = flip ? (n - e) % n : e;
+      X[e] = r[a * 2];
+      Z[e] = r[a * 2 + 1];
+    }
+    for (let e = 0; e < n; e++) {
+      const e2 = (e + 1) % n;
+      const dx = X[e2] - X[e], dz = Z[e2] - Z[e];
+      const len = Math.hypot(dx, dz) || 1e-6;
+      NX[e] = dz / len;
+      NZ[e] = -dx / len;
+    }
+    const open = exposedEdges(X, Z, NX, NZ, src[i] ?? -1, gridOf(), input);
+    const OX = new Float32Array(n), OZ = new Float32Array(n);
+    for (let e = 0; e < n; e++) {
+      const p = (e - 1 + n) % n;
+      let mx = 0, mz = 0;
+      if (open[p] && open[e]) {
+        const d = Math.max(1 + NX[p] * NX[e] + NZ[p] * NZ[e], 1e-3);
+        mx = (NX[p] + NX[e]) / d;
+        mz = (NZ[p] + NZ[e]) / d;
+        const ml = Math.hypot(mx, mz);
+        if (ml > 2.5) (mx *= 2.5 / ml), (mz *= 2.5 / ml);
+      } else if (open[e]) (mx = NX[e]), (mz = NZ[e]);
+      else if (open[p]) (mx = NX[p]), (mz = NZ[p]);
+      OX[e] = X[e] + mx * CORNICE_OUT;
+      OZ[e] = Z[e] + mz * CORNICE_OUT;
+    }
+    const c = { X, Z, NX, NZ, OX, OZ, open, count: open.filter(Boolean).length };
+    cornices.set(i, c);
+    return c;
+  };
+  const r9 = isR9();
   // bucket by tile
   const buckets = new Map<string, number[]>();
   buildings.forEach((b, i) => {
-    const key = `${Math.floor(b.cx / tile)},${Math.floor(b.cz / tile)}`;
+    const key = `${opts.split?.(input[src[i]]) ? "split:" : ""}${Math.floor(b.cx / tile)},${Math.floor(b.cz / tile)}`;
     let arr = buckets.get(key);
     if (!arr) buckets.set(key, (arr = []));
     arr.push(i);
@@ -167,9 +309,10 @@ export function buildMassing(buildings: Building[], growth: Float32Array, includ
       }
       tris.push(t.flat());
       const par = !opts.lite && parapetOf(buildings[i], pid[i]) > 0 ? 1 : 0;
+      const cor = corniceRing(i)?.count ?? 0; // exposed edges carrying a cornice: 3 quads each
       // gable: 4 pitched quads (both windings) + 2 end triangles; hip: 4 quads + 4 hip-end triangles; chimney: a box
-      nv += n * 4 * (1 + 2 * par) + n + (buildings[i].gable ? 22 : 0) + (buildings[i].gable && buildings[i].chimney ? 20 : 0);
-      ni += n * 6 * (1 + 2 * par) + t.length * 3 + (buildings[i].gable ? 36 : 0) + (buildings[i].gable && buildings[i].chimney ? 60 : 0);
+      nv += n * 4 * (1 + 2 * par) + cor * 12 + n + (buildings[i].gable ? 22 : 0) + (buildings[i].gable && buildings[i].chimney ? 20 : 0);
+      ni += n * 6 * (1 + 2 * par) + cor * 18 + t.length * 3 + (buildings[i].gable ? 36 : 0) + (buildings[i].gable && buildings[i].chimney ? 60 : 0);
     }
     const pos = new Float32Array(nv * 3);
     const nor = new Float32Array(nv * 3);
@@ -196,12 +339,18 @@ export function buildMassing(buildings: Building[], growth: Float32Array, includ
       const mat = b.kind === undefined ? materialClass(b.flags) : MAT.unknown;
       // tagged material wins (no glass over real brick/stone); else tall towers are mostly curtain wall
       const glass = mat === MAT.glass || (mat === MAT.unknown && b.heightM >= 110 && seed > 0.25);
-      const wall = b.color
+      let wall = b.color
         ? new Color(b.color)
         : (glass ? GLASS : MASONRY)[Math.floor(hash(pid[i] + 3) * (glass ? GLASS.length : MASONRY.length))];
       // unmeasured (too tall, too small or in shadow in the aerial): neutral light roof, as NYC's are
       const measured = b.kind === undefined && roofRgb ? (measuredRoof(roofRgb, src[i] ?? -1) ?? towerRoof(hash(pid[i] + 9))) : null;
-      const roof = measured ?? ROOF[Math.floor(hash(pid[i] + 5) * ROOF.length)];
+      let roof = measured ?? ROOF[Math.floor(hash(pid[i] + 5) * ROOF.length)];
+      const house9 = r9 && b.gable && !b.color && b.kind === undefined && b.h < 1.4;
+      if (house9) {
+        wall = HOUSE_R9[Math.floor(hash(pid[i] + 13) * HOUSE_R9.length)];
+        // the aerial's roof colour is often tree crown or shadow on a house this small: keep a third of it
+        roof = SHINGLE_R9[Math.floor(hash(pid[i] + 17) * SHINGLE_R9.length)].clone().lerp(measured ?? roof, 0.33);
+      }
       const roofKind = measured ? KIND_MEASURED_ROOF : KIND.roof;
       const p0 = growth[i * 2];
       const p1 = growth[i * 2 + 1];
@@ -279,6 +428,43 @@ export function buildMassing(buildings: Building[], growth: Float32Array, includ
           w += 6;
         }
         u += len;
+      }
+      const cr = corniceRing(i);
+      if (cr) {
+        const { X, Z, NX, NZ, OX, OZ, open } = cr;
+        const y0 = wallTop - CORNICE_H, y1 = wallTop;
+        let cu = 0;
+        for (let e = 0; e < n; e++) {
+          const e2 = (e + 1) % n;
+          const nx = NX[e], nz = NZ[e];
+          const len = Math.hypot(X[e2] - X[e], Z[e2] - Z[e]);
+          if (!open[e]) {
+            cu += len;
+            continue;
+          }
+          tx = -nz;
+          tz = nx;
+          const ek = b.edgeKind ? b.edgeKind(nx, nz) : kind;
+          // fascia (outward, the walls' winding)
+          const f0 = put(OX[e], y0, OZ[e], nx, 0, nz, wall, cu, ek);
+          const f1 = put(OX[e2], y0, OZ[e2], nx, 0, nz, wall, cu + len, ek);
+          const f2 = put(OX[e2], y1, OZ[e2], nx, 0, nz, wall, cu + len, ek);
+          const f3 = put(OX[e], y1, OZ[e], nx, 0, nz, wall, cu, ek);
+          idx.set([f0, f2, f1, f0, f3, f2], w);
+          // top (up) and soffit (down): wall line → offset line
+          const t0 = put(X[e], y1, Z[e], 0, 1, 0, wall, cu, ek);
+          const t1 = put(X[e2], y1, Z[e2], 0, 1, 0, wall, cu + len, ek);
+          const t2 = put(OX[e2], y1, OZ[e2], 0, 1, 0, wall, cu + len, ek);
+          const t3 = put(OX[e], y1, OZ[e], 0, 1, 0, wall, cu, ek);
+          idx.set([t0, t1, t2, t0, t2, t3], w + 6);
+          const s0 = put(X[e], y0, Z[e], 0, -1, 0, wall, cu, ek);
+          const s1 = put(X[e2], y0, Z[e2], 0, -1, 0, wall, cu + len, ek);
+          const s2 = put(OX[e2], y0, OZ[e2], 0, -1, 0, wall, cu + len, ek);
+          const s3 = put(OX[e], y0, OZ[e], 0, -1, 0, wall, cu, ek);
+          idx.set([s0, s2, s1, s0, s3, s2], w + 12);
+          w += 18;
+          cu += len;
+        }
       }
       if (b.gable) {
         // Gable roof over the footprint's oriented bounding box (long axis = ridge).

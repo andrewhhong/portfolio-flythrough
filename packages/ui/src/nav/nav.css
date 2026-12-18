@@ -46,6 +46,21 @@
   text-decoration: none;
   white-space: nowrap;
 }
+.ui-topbar__name[data-monogram] {
+  font-style: italic;
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+.ui-topbar__name[data-monogram]::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 2px;
+  border-radius: 50%;
+  background: #c8372d; /* the favicon's red dot (the client, Dec 15) */
+}
 .ui-topbar__links {
   display: flex;
   align-items: center;

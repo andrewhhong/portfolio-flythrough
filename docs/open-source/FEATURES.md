@@ -285,3 +285,70 @@ model), convert each roof section into its own massing record from the ground to
 their real setbacks and podiums with no new renderer code (the massing format is `NYM1`, see
 `src/scene/city/massingData.ts`). Prefer public-domain / open-licence layers and record them in
 THIRD_PARTY_NOTICES.md.
+
+## 9. Smooth scrolling, phone scrub and realism (December 2026, second update)
+
+**One frame clock** (`src/scene/frameClock.ts`). The camera spring, the scroll smoothing (Lenis on gsap's ticker)
+and every other per-frame step read the animation frame's own timestamp (`document.timeline.currentTime`) instead of
+`performance.now()` at the moment their callback runs. Steps now follow the frames the display actually shows, so
+the camera no longer judders at a steady 60 fps when a worker reply or a streamed chunk shifts a callback by a few
+ms. Nothing to configure; use `makeFrameClock()` for any new per-frame motion.
+
+**Shader warm-up that really finishes before a place is shown** (`src/scene/Precompile.tsx`).
+- Warm-up draws are keyed by pipeline (program, blend state, geometry layout), not by material: a dense place needs
+  tens of off-screen draws instead of well over a thousand.
+- `compileReady` waits on the program objects themselves: every program a compile created plus each material's
+  current one, so no variant (instanced or not, instance colours, shadow depth) is missed.
+- Each program's first use (three's `getUniforms()` / `getAttributes()`, synchronous round trips to the GPU process)
+  happens in an idle timer as soon as it is linked, at most ~4 ms per tick and never inside a frame. That includes the
+  shadow-depth programs, which used to be first used in the real shadow pass, mid-scroll.
+- All warm-ups share one per-frame budget that adapts to the frame it lands in (at most ~15 ms minus the frame's own
+  cost, 7 ms on light frames), so streaming a place in never pushes a heavy hold over a frame.
+- A warm-up waits at most 0.6 s in total for the camera to rest (was 8 s), so a reader who keeps scrolling is not
+  held at the next place.
+
+Measured on the original site (wheel and trackpad, cold, whole flight): the worst frame went from 42–56 ms to 16 ms
+of work, with zero frames over 16.7 ms. Check yours with `scripts/qa/scroll-perf.mjs` (every frame, per transition and
+hold; `--input=wheel|trackpad|touch`, `--speed`, `--runs`, `BASES=a,b` for an A/B) and `scripts/qa/hitch-trace.mjs`
+(a cause for every frame over 50 ms). `scripts/qa/pass-gpu.mjs` times each render pass on the GPU while parked.
+
+**Smaller per-frame costs.** The tilt-shift blur skips its 12 taps inside the sharp band (`tiltShiftFast.ts`, same
+pixels); N8AO's transparency re-render runs only when something transparent is on screen (`aoTransparency.ts`); a
+fixed per-building depth bias stops coplanar roofs and facades from flickering as the camera moves (`depthBias.ts`).
+
+**Phones: a smooth scrub of the recorded flight** (`src/ui/fallbackDecoder.ts`, `src/ui/FallbackFlight.tsx`).
+Phones still get the prerendered flight instead of live 3D, but where WebCodecs exists (Safari 16.4+, Chrome 94+) it
+no longer seeks a `<video>`: H.264 segments are decoded ahead of the scroll, in its direction, into a small frame
+cache and drawn to a canvas each display frame, cross-fading between recorded frames. The segments stream in a few
+hundred kB at a time around the reader. Anything unexpected falls back to the `<video>` scrub, then the GIF. To make
+the segments for your own recording:
+
+```sh
+npm run build && npm run preview                                   # in one terminal
+node scripts/capture-flight.mjs --fps 48 --seconds 90 --query grain=0 --out .asset-cache/flight48
+bash scripts/encode-fallback-frames.sh .asset-cache/flight48 48   # -> public/fallback/frames/ (index.json + s*.bin)
+```
+
+`scripts/encode-fallback.sh` still makes the `<video>`, GIF, poster and stills (record those at 24 fps, or from the
+48 fps capture's even frames). `scripts/qa/fallback-scrub.mjs` and `fallback-scrub-perf.mjs` check the scrub in
+phone emulation (picture updates per second, stalls). This repository ships no recording.
+
+**Realism, mostly in the shaders** (the only new images are 2K versions of three existing CC0 ground textures).
+- **Light:** a lower sky fill and a stronger sun for a real key-to-fill ratio, with a warm bounce in the shade
+  (`lightDepth.ts`); contact-hardening sun shadows, crisp at an object's foot and soft at the tip (`contactShadows.ts`);
+  a per-beat exposure (`palette.ev`) and a print-film curve (`photoGrade.ts`).
+- **Reflections:** screen-space reflections on opaque water and curtain-wall glass (`waterReflect.ts`): the shore,
+  towers and boats appear in the harbour; a miss keeps the sky reflection.
+- **Facades:** window recesses with jambs, sills and sun shadow; mullion and storefront depth; window interiors;
+  projecting cornices; rooftop units, bulkheads and skylights on flat roofs; weathered flat roofs; suburban houses
+  in painted siding and brick with charcoal and weathered roofs rather than one beige palette.
+- **Ground and edges:** 2K CC0 asphalt, paving and grass colour maps streamed after the first frame
+  (`public/assets/tex/hi`, `scripts/assets/fetch-cc0-hi.mjs`); softer land / water and land-cover borders
+  (`borderLook.ts`; `?borders=r8` turns them off for an A/B); sheltered (`calm`) and silty (`murk`) water options in
+  `waterMaterial()`; parked cars, tree canopy tone variation, curbs and sidewalk flags.
+
+Every pass sits behind the `?look=` switch (`src/scene/look.ts`): `?look=r6`, `r8`, `r10` render the earlier looks
+on the same build for side-by-side checks.
+
+**HDRI tooling.** `scripts/assets/hdri-pack.py` packs a Poly Haven HDRI into the JPEG + gain-map pair the engine
+loads (about 0.4 MB instead of 6 MB of RGBE).

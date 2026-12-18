@@ -178,7 +178,8 @@ const lodKey = (name: string) => (name in LOD ? name : name.split("-")[0] in LOD
  */
 export type LodCull = { size: number; px: number };
 /** `group`: further figurine meshes of the same cell sharing `lo` (Props.groupedStatics): they switch with the leader. */
-type LodPair = { lo: Object3D; dist: number; cull?: LodCull; group?: Object3D[] };
+/** `lo` null: cull only (round 7g: rooftop clutter has no stand-in, it just drops out below a pixel). */
+type LodPair = { lo: Object3D | null; dist: number; cull?: LodCull; group?: Object3D[]; /** round 7g: cast shadows only within this distance (tile bounds) */ shadowDist?: number };
 type LodItem = { o: Object3D; max: number; pair?: LodPair; lo?: number; on?: number };
 /**
  * Bumped whenever prop LOD pairs are created (Props.tsx). The object list below used to refresh only every
@@ -220,14 +221,14 @@ export function applyPropLod(scene: Scene, camera?: Camera) {
     if (!it.pair || !camera) {
       setFade(it.o, altFade);
       if (group) for (const g of group) setFade(g, altFade);
-      if (it.pair) it.pair.lo.visible = false;
+      if (it.pair?.lo) it.pair.lo.visible = false;
       continue;
     }
     // figurine near the camera, stand-in beyond (distance to the tile's bounds). The SWITCH is decided
     // by distance with hysteresis; the dissolve runs on time (~0.35 s). It used to be a continuous
     // function of distance, so while scrolling every tile in the transition band re-dithered its
     // screen-door pattern each frame: props shimmered (bugs.md #58).
-    const bs = ((group ? it.pair.lo : it.o) as unknown as { boundingSphere: Sphere | null }).boundingSphere; // a cell: its merged bounds
+    const bs = ((group && it.pair.lo ? it.pair.lo : it.o) as unknown as { boundingSphere: Sphere | null }).boundingSphere; // a cell: its merged bounds
     const d = bs ? Math.max(0, camera.position.distanceTo(_c.copy(bs.center)) - bs.radius) : 0;
     const was = it.lo ?? (d > it.pair.dist ? 1 : 0);
     const target = was >= 0.5 ? (d > it.pair.dist * 0.86 ? 1 : 0) : d > it.pair.dist ? 1 : 0;
@@ -243,8 +244,9 @@ export function applyPropLod(scene: Scene, camera?: Camera) {
       on = it.on = snap ? want : wasOn + Math.sign(want - wasOn) * Math.min(Math.abs(want - wasOn), dt / 0.35);
     }
     setFade(it.o, altFade * (1 - it.lo) * on);
+    if (it.pair.shadowDist !== undefined) it.o.castShadow = d < it.pair.shadowDist;
     if (group) for (const g of group) setFade(g, altFade * (1 - it.lo) * on);
-    setFade(it.pair.lo, altFade * it.lo * on);
+    if (it.pair.lo) setFade(it.pair.lo, altFade * it.lo * on);
   }
 }
 

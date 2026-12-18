@@ -16,7 +16,8 @@
 import { Color, Material, MeshDepthMaterial, MeshStandardMaterial, RGBADepthPacking, type Texture } from "three";
 import { cityUniforms } from "./cityMaterial";
 import { LOOK_COLORS, LOOK_SLOTS } from "./figurines";
-import { R2, R3 } from "../look";
+import { R2, R3, R5, R7, R11 } from "../look";
+import { INSTANCE_SEED, withSeedBias } from "../depthBias";
 
 const LOOK_UNIFORM = { value: LOOK_COLORS };
 
@@ -41,6 +42,16 @@ export type PropOpts = {
    * the clusters go sub-pixel. With tintMask, only the tinted (foliage) vertices; trunks stay as they are.
    */
   foliage?: boolean;
+  /** round 7b (A4): per-tree tone / hue and crown shade, cheap enough for the far LODs (foliage implies it) */
+  canopy?: boolean;
+  /**
+   * round 9 (brief J, the client: "areas of trees appear lighter green until train gets closer"): a far stand-in whose
+   * near twin has `foliage` takes the foliage shading's far limit (clumps sub-pixel: the mean shade, the round-3
+   * darker / less saturated canopy) so the LOD switch keeps the colour. Set by the LOD pairing (nyc/Props.tsx).
+   */
+  foliageFar?: boolean;
+  /** with foliageFar: the stand-in's extra shade for what its smooth crown lacks (default 0.84; per model, calibrated) */
+  farShade?: number;
 };
 
 const VERT_HEAD = /* glsl */ `
@@ -63,6 +74,9 @@ attribute float aGlow; varying float vGlow;
 varying float vPropG;
 #ifdef PROP_FOLIAGE
 varying vec3 vFolW; varying float vFol;
+#endif
+#ifdef PROP_CANOPY
+varying vec4 vFolC; varying vec2 vCan; // round 7b: the crown's origin (world) + height scale; fragment world y, tinted
 #endif
 #ifdef PROP_SIGN
 varying float vShim; varying vec2 vSignUv;
@@ -133,6 +147,23 @@ vGlow = aGlow;
   #endif
 }
 #endif
+#ifdef PROP_CANOPY
+{
+  vec4 c0 = vec4(0.0, 0.0, 0.0, 1.0), fw = vec4(transformed, 1.0);
+  float hs = 1.0;
+  #ifdef USE_INSTANCING
+  c0 = instanceMatrix * c0;
+  fw = instanceMatrix * fw;
+  hs = length(instanceMatrix[1].xyz);
+  #endif
+  vFolC = vec4((modelMatrix * c0).xyz, hs * length(modelMatrix[1].xyz));
+  #ifdef PROP_TINTMASK
+  vCan = vec2((modelMatrix * fw).y, aTint);
+  #else
+  vCan = vec2((modelMatrix * fw).y, 1.0);
+  #endif
+}
+#endif
 #ifdef PROP_SIGN
 {
   #ifdef USE_INSTANCING
@@ -195,6 +226,13 @@ function defines(o: PropOpts) {
   if (o.sign) d.PROP_SIGN = "";
   if (o.foliage && R2) d.PROP_FOLIAGE = "";
   if (o.foliage && R3) d.PROP_FOLIAGE_R3 = "";
+  if (o.foliage && R5) d.PROP_FOLIAGE_R5 = "";
+  if ((o.foliage || o.canopy) && R7) d.PROP_CANOPY = "";
+  if ((o.foliage || o.canopy) && R11) d.PROP_CANOPY_R11 = "";
+  if (o.foliageFar && !o.foliage && R7) {
+    d.PROP_FOLIAGE_FAR = (o.farShade ?? 0.84).toFixed(3);
+    if (R3) d.PROP_FOLIAGE_FAR_R3 = "";
+  }
   return d;
 }
 
@@ -206,8 +244,13 @@ export function createPropMaterial(o: PropOpts = {}): MeshStandardMaterial {
   m.userData.uFade = uFade;
   const glow = new Color(o.glow ?? "#000000");
   const always = o.glowAlways ?? 0;
+  // round 8: static instances (rooftop units, tanks, signs) overlap at one height in places: a fixed depth bias per
+  // instance (../depthBias.ts), so the same one always wins instead of z-fighting
+  const bias = R7 && !o.moving;
+  if (bias) m.userData.seedBias = "instance";
   m.onBeforeCompile = (shader) => {
     patchVertex(shader, false);
+    if (bias) shader.vertexShader = withSeedBias(shader.vertexShader, INSTANCE_SEED);
     shader.uniforms.uGlowColor = { value: glow };
     shader.uniforms.uFade = uFade;
     if (o.sign) {
@@ -232,6 +275,10 @@ export function createPropMaterial(o: PropOpts = {}): MeshStandardMaterial {
         #ifdef PROP_SIGN
         varying float vShim; varying vec2 vSignUv; uniform sampler2D uSignAtlas;
         #endif
+        #ifdef PROP_CANOPY
+        varying vec4 vFolC; varying vec2 vCan;
+        float canH(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        #endif
         #ifdef PROP_FOLIAGE
         varying vec3 vFolW; varying float vFol;
         float folH(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
@@ -253,6 +300,57 @@ export function createPropMaterial(o: PropOpts = {}): MeshStandardMaterial {
         #ifdef PROP_SIGN
         diffuseColor.rgb *= 0.2;
         #endif
+        #ifdef PROP_CANOPY
+        if (vCan.y > 0.5) {
+          // round 7b (A4, canopies): from the air a canopy is a mosaic, not one green: per tree a tone (dark oak /
+          // maple to light locust / birch) and a hue (olive, yellow-green, blue-green), and the lower crown in its
+          // own shade. Crowns span ~0.25–0.65 model units (figurines.ts clumpTree)
+          float t1 = canH(floor(vFolC.xyz * 7.0) + 0.5), t2 = canH(floor(vFolC.zyx * 7.0) + 3.5);
+          #ifdef PROP_CANOPY_R11
+          // round 11 (A.7): a broader species mosaic, mean tone kept (the LOD pair shares this block, so the far /
+          // near colour check is unaffected): dark Norway maple / oak, mid linden, light honey locust / birch, a
+          // silvery silver-maple, a few bronze-cast (late-summer oak, copper beech) and deep blue-green crowns
+          float t3 = canH(floor(vFolC.zxy * 7.0) + 9.5);
+          diffuseColor.rgb *= 0.66 + 0.7 * t1 * t1 + 0.12 * t3;
+          diffuseColor.rgb *= t2 < 0.2 ? vec3(1.12, 1.03, 0.68) : t2 < 0.36 ? vec3(1.0) : t2 < 0.52 ? vec3(0.93, 1.02, 0.84)
+            : t2 < 0.66 ? vec3(0.8, 0.96, 1.04) : t2 < 0.78 ? vec3(0.97, 1.0, 1.02) * 1.06 : t2 < 0.88 ? vec3(0.86, 0.94, 0.78)
+            : t2 < 0.95 ? vec3(1.14, 0.94, 0.74) : vec3(0.72, 0.9, 0.86);
+          float y = (vCan.x - vFolC.y) / max(vFolC.w, 1e-3);
+          float yS = smoothstep(0.22, 0.7, y);
+          // sun-warmed light outer crown over a cooler, bluer, darker interior (light through and under the leaves)
+          diffuseColor.rgb *= mix(vec3(0.66, 0.7, 0.74), vec3(1.08, 1.06, 0.96), yS);
+          #else
+          diffuseColor.rgb *= 0.66 + 0.62 * t1;
+          diffuseColor.rgb *= t2 < 0.3 ? vec3(1.1, 1.02, 0.72) : t2 < 0.55 ? vec3(1.0) : t2 < 0.8 ? vec3(0.95, 1.02, 0.86) : vec3(0.82, 0.98, 1.04);
+          float y = (vCan.x - vFolC.y) / max(vFolC.w, 1e-3);
+          diffuseColor.rgb *= mix(0.7, 1.06, smoothstep(0.28, 0.62, y));
+          #endif
+        }
+        #endif
+        #ifdef PROP_FOLIAGE_FAR
+        // round 9 (J): PROP_FOLIAGE below with folFar = 1 (its value at a stand-in's distances): shade 0.88, 40 % of
+        // the per-crown hue drift at its mean, then the round-3 darker, less saturated canopy. Foliage vertices
+        // only, as the near twin (tinted ones with a tint mask; the stand-ins are all crown otherwise)
+        #if defined(PROP_TINTMASK) && defined(PROP_CANOPY)
+        if (vCan.y > 0.5)
+        #endif
+        {
+          // × PROP_FOLIAGE_FAR (farShade): the near crowns' clump gaps and leaf holes (or a darker near model) still
+          // average darker at stand-in distances than a smooth stand-in crown (calibrated per model with
+          // scripts/qa/tree-lod-color.mjs: far / near luminance within ±6 %)
+          diffuseColor.rgb *= 0.88 * PROP_FOLIAGE_FAR * mix(vec3(1.0), vec3(0.99, 1.01, 0.86), 0.4);
+          #ifdef PROP_FOLIAGE_FAR_R3
+          float flF = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+          vec3 fdF = mix(vec3(flF), diffuseColor.rgb, 0.68);
+          #ifdef PROP_CANOPY_R11
+          fdF.r = min(fdF.r, fdF.g * mix(0.92, 1.45, smoothstep(0.95, 1.25, vColor.r / max(vColor.g, 1e-3))));
+          #else
+          fdF.r = min(fdF.r, fdF.g * 0.92);
+          #endif
+          diffuseColor.rgb = fdF * 0.84;
+          #endif
+        }
+        #endif
         #ifdef PROP_FOLIAGE
         folFar = smoothstep(0.35, 1.0, length(fwidth(vFolW)) * 22.0); // clumps sub-pixel → their mean
         if (vFol > 0.5) {
@@ -262,11 +360,21 @@ export function createPropMaterial(o: PropOpts = {}): MeshStandardMaterial {
           vec3 leaf = diffuseColor.rgb * shade;
           leaf *= mix(vec3(0.92, 1.0, 0.86), vec3(1.06, 1.02, 0.86), warm); // yellower / bluer greens
           diffuseColor.rgb = mix(diffuseColor.rgb * 0.88, leaf, 1.0 - folFar * 0.6);
+          #ifdef PROP_FOLIAGE_R5
+          // round 5: leaf-scale gaps (dark holes into the crown) on top of the clump relief
+          float gap = folN(vFolW * 140.0 + 1.3);
+          diffuseColor.rgb *= mix(1.0, 0.62 + 0.5 * smoothstep(0.2, 0.65, gap), 1.0 - folFar);
+          #endif
           #ifdef PROP_FOLIAGE_R3
           // round 3: real canopy from the air is darker and less saturated than paint, and never orange
           float fl = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
           vec3 fd = mix(vec3(fl), diffuseColor.rgb, 0.68);
+          #ifdef PROP_CANOPY_R11
+          // round 11: a turned (autumn-tinted) crown keeps its red / orange; green crowns still never go orange
+          fd.r = min(fd.r, fd.g * mix(0.92, 1.45, smoothstep(0.95, 1.25, vColor.r / max(vColor.g, 1e-3))));
+          #else
           fd.r = min(fd.r, fd.g * 0.92);
+          #endif
           diffuseColor.rgb = fd * 0.84;
           #endif
         }
@@ -285,6 +393,17 @@ export function createPropMaterial(o: PropOpts = {}): MeshStandardMaterial {
           vec3 grad = sign(det) * (dFdx(hB) * r1 + dFdy(hB) * r2);
           normal = normalize(abs(det) * normal - grad);
         }
+        #ifdef PROP_FOLIAGE_R5
+        if (vFol > 0.5 && folFar < 0.6) {
+          // round 5: a crown is thousands of leaves, not a smooth lump. Toward the silhouette (grazing view) the
+          // canopy thins into leaf clusters with sky between them, so the outline breaks up instead of reading
+          // as a ball; face-on stays solid. Leaf-scale (~10 cm) noise, faded out before it could alias.
+          float facing = abs(dot(normalize(nonPerturbedNormal), normalize(vViewPosition)));
+          float leafN = folN(vFolW * 42.0) * 0.55 + folN(vFolW * 120.0 + 3.7) * 0.45;
+          float edge = smoothstep(0.72, 0.1, facing) * (1.0 - folFar / 0.6);
+          if (leafN < edge * 0.9) discard;
+        }
+        #endif
         #endif`,
       )
       .replace(
@@ -298,15 +417,19 @@ export function createPropMaterial(o: PropOpts = {}): MeshStandardMaterial {
         #endif`,
       );
   };
-  m.customProgramCacheKey = () => `prop-${Object.keys(defines(o)).join("-")}-${o.glow ?? ""}-${always}`;
+  // define VALUES too (round 9: PROP_FOLIAGE_FAR carries the stand-in's shade): same names, different value = other program
+  m.customProgramCacheKey = () => `prop-${Object.entries(defines(o)).map(([k, v]) => (v ? `${k}=${v}` : k)).join("-")}-${o.glow ?? ""}-${always}`;
   return m;
 }
 
 /** Matching shadow-depth material so shadows follow motion / erect. */
 export function createPropDepthMaterial(o: PropOpts = {}): Material {
   const m = new MeshDepthMaterial({ depthPacking: RGBADepthPacking });
-  m.defines = { ...(m.defines ?? {}), ...defines(o) };
+  // the round-11 canopy define is colour-only: left out of the depth program (same shader, same program key)
+  const dd = defines(o);
+  delete dd.PROP_CANOPY_R11;
+  m.defines = { ...(m.defines ?? {}), ...dd };
   m.onBeforeCompile = (shader) => patchVertex(shader, true);
-  m.customProgramCacheKey = () => `propdepth-${Object.keys(defines(o)).join("-")}`;
+  m.customProgramCacheKey = () => `propdepth-${Object.keys(dd).join("-")}`;
   return m;
 }

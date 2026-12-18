@@ -14,7 +14,22 @@ place, built from open data) joined by hops across a desk globe, with captions f
 Vite, TypeScript. This repository ships the engine plus one **example journey** ("Alex Example": a real waterfront
 built from OpenStreetMap, a procedural campus, a globe hop between them); you bring your own places.
 
-## What's new (December 2026)
+## What's new (December 2026, second update)
+
+- **Smooth scrolling**: every camera and scroll step follows the frame's own timestamp (no judder at a steady 60 fps),
+  and shader warm-up now waits for each GPU program and does its first use off the frame, within a per-frame budget.
+  On the original site the worst frame went from ~50 ms to 16 ms, with no frame over 16.7 ms in a whole scroll-through.
+- **Phones: a smooth scrub**: the recorded flight is decoded ahead of the finger with WebCodecs and drawn to a canvas
+  (no `<video>` seeking), with the video and GIF as fallbacks; `scripts/encode-fallback-frames.sh` makes the segments.
+- **More realism**, mostly in the shaders: water and glass reflect the scene (screen-space), contact-hardening
+  shadows, window recesses, interiors and cornices, rooftop units, weathered roofs, softer shore and land-cover edges,
+  a per-beat exposure and print-film curve; plus 2K versions of the CC0 ground textures.
+- **Perf tooling**: `scripts/qa/scroll-perf.mjs` (every frame, per transition and hold, wheel / trackpad / touch),
+  `hitch-trace.mjs`, `pass-gpu.mjs` and the phone-scrub checks.
+
+Details and settings: [docs/open-source/FEATURES.md §9](docs/open-source/FEATURES.md#9-smooth-scrolling-phone-scrub-and-realism-december-2026-second-update).
+
+## Earlier in December 2026
 
 - **Priority loading**: later places download in reading order around where the reader is heading; the current
   place always comes first, slow links defer far-ahead places.
@@ -70,7 +85,8 @@ Small touch screens (and browsers without WebGL) get a prerendered video of the 
 `public/fallback/`, and the static story (the captions and cards as a page) when it doesn't; reduced motion always
 gets the static story. This repository ships no video. Record your own (guide §10): run `npm run build && npm run
 preview`, then `node scripts/capture-flight.mjs` and `scripts/encode-fallback.sh`, which write
-`public/fallback/flight.mp4 / .webm / .gif / poster.webp`; the next build picks them up automatically.
+`public/fallback/flight.mp4 / .webm / .gif / poster.webp`; the next build picks them up automatically. For the
+smooth phone scrub, also capture at 48 fps and run `scripts/encode-fallback-frames.sh` (FEATURES.md §9).
 
 ## License
 
